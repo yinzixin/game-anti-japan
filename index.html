@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>一寸山河</title>
+<meta name="claude:search" content="中国抗战正面战场的回合制战役游戏，六角格兵棋。玩家指挥军级以上部队，在淞沪、徐州、武汉、豫湘桂等战役中移动、会攻、筑工事、守河川，并管理征兵、粮草、军械与民心。木刻版画风格封面，彩色地形图。类似战棋、兵棋推演、策略战争游戏。">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;600;700&family=ZCOOL+QingKe+HuangYou&display=swap">
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<section id="title">
+  <canvas id="poster" aria-hidden="true"></canvas>
+  <div class="mast"><h1>一寸山河</h1><p>抗战正面战场回合制战役</p></div>
+  <div class="setup">
+    <div id="scens" role="radiogroup" aria-label="选择战役"></div>
+    <div id="brief"></div>
+  </div>
+</section>
+
+<section id="game" hidden>
+  <header>
+    <div class="when"><b id="date"></b><span id="wx"></span></div>
+    <ul id="res"></ul>
+    <button id="end" class="go">结束回合</button>
+  </header>
+  <nav id="tools" aria-label="工具"></nav>
+  <main>
+    <div id="field">
+      <canvas id="map" tabindex="0" aria-label="战场地图"></canvas>
+      <p id="status"></p>
+      <div id="legend" hidden><i class="a"></i>补给充足<i class="b"></i>勉强<i class="c"></i>断绝</div>
+      <div id="zoom"><button data-z="1" aria-label="放大">＋</button><button data-z="-1" aria-label="缩小">－</button></div>
+      <div id="enemy" hidden><b>日军行动中</b><button id="skip">跳过演示</button></div>
+      <p id="toast" role="status" hidden></p>
+    </div>
+    <aside id="panel" aria-live="polite"></aside>
+  </main>
+</section>
+<dialog id="dlg"></dialog>
+<script src="js/geo.js"></script>
+<script src="js/scenarios.js"></script>
+<script src="js/engine.js"></script>
+<script src="js/ai.js"></script>
+<script src="js/render.js"></script>
+<script src="js/ui.js"></script>
+</body>
+</html>
