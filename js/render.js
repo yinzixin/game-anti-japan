@@ -146,7 +146,7 @@
     }
     return cache = { ver: S.ver, S, jp, fr };
   }
-  function draw(cv, V) { // V: {S, cam, sel, reach, rail, atk, sup, hover, anim, fx, phase, tgt}
+  function draw(cv, V) { // V: {S, cam, sel, many, reach, rail, plan, box, atk, sup, hover, anim, fx, phase, tgt}
     const S = V.S, dpr = cv.dpr, w = cv.width / dpr, h = cv.height / dpr, z = V.cam.z, c = cv.getContext('2d'), m = E.map(S), now = performance.now();
     c.setTransform(dpr, 0, 0, dpr, 0, 0); c.fillStyle = C.sea; c.fillRect(0, 0, w, h);
     c.setTransform(dpr * z, 0, 0, dpr * z, dpr * (w / 2 - V.cam.x * z), dpr * (h / 2 - V.cam.y * z)); c.lineJoin = c.lineCap = 'round';
@@ -165,7 +165,9 @@
     c.fillStyle = 'rgba(128,40,24,.13)'; c.fill(o.jp); c.fillStyle = hatch; c.fill(o.jp);
     c.strokeStyle = C.white; c.lineWidth = 6.5; c.stroke(o.fr); c.strokeStyle = C.red; c.lineWidth = 3.4; c.stroke(o.fr);
     for (const k of Object.keys(S.broken)) { const i = +k; if (!vis(i)) continue; c.strokeStyle = C.white; c.lineWidth = 6; const x = X(i) + 17, y = Y(i) + 17; for (const s of [6, 3]) { c.lineWidth = s; c.strokeStyle = s === 6 ? C.white : C.red; c.beginPath(); c.moveTo(x - 6, y - 6); c.lineTo(x + 6, y + 6); c.moveTo(x + 6, y - 6); c.lineTo(x - 6, y + 6); c.stroke(); } }
-    if (V.reach) { const p = new Path2D(); for (const [i, e] of V.reach) if (e.end && i !== V.selHex) hexPath(p, i, 0.93); c.fillStyle = 'rgba(255,255,255,.42)'; c.fill(p); c.strokeStyle = '#1d3f73'; c.lineWidth = 2; c.stroke(p); }
+    if (V.reach) for (const part of [true, false]) { // 编组时，只有部分军够得着的格画得淡些
+      const p = new Path2D(); for (const [i, e] of V.reach) if (e.end && i !== V.selHex && !!e.part === part) hexPath(p, i, 0.93); c.fillStyle = `rgba(255,255,255,${part ? 0.2 : 0.42})`; c.fill(p); c.strokeStyle = part ? 'rgba(29,63,115,.5)' : '#1d3f73'; c.lineWidth = part ? 1.4 : 2; c.stroke(p);
+    }
     if (V.rail && V.rail.size) { const p = new Path2D(); for (const i of V.rail) hexPath(p, i, 0.7); c.fillStyle = 'rgba(29,63,115,.4)'; c.fill(p); c.strokeStyle = '#fff'; c.lineWidth = 2; c.stroke(p); }
     if (V.targets) for (const i of V.targets) { const p = hexPath(new Path2D(), i, 0.95); c.strokeStyle = C.white; c.lineWidth = 6; c.stroke(p); c.strokeStyle = C.red; c.lineWidth = 3.4; c.stroke(p); }
     if (V.hover >= 0 && !E.TERR[m.terr[V.hover]].no) { c.strokeStyle = 'rgba(20,16,12,.8)'; c.lineWidth = 2; c.stroke(hexPath(new Path2D(), V.hover, 0.98)); }
@@ -188,11 +190,11 @@
     }
     if (st) { const p = hexPath(new Path2D(), st.h, 0.99 + 0.05 * Math.sin((now - st.t0) / 120)); c.strokeStyle = C.white; c.lineWidth = 9 * lw; c.stroke(p); c.strokeStyle = st.side === 'JP' ? C.red : C.cn; c.lineWidth = 5 * lw; c.stroke(p); }
     // 部队
-    const an = new Map((V.anim || []).map(a => [a.id, a]));
+    const an = new Map((V.anim || []).map(a => [a.id, a])), on = new Set(V.many.length ? V.many : V.sel ? [V.sel] : []);
     for (const [i, us] of seen) {
       if (!vis(i)) continue;
-      const list = us.filter(u => !an.has(u.id)); if (V.sel) list.sort((a, b) => (a.id === V.sel) - (b.id === V.sel));
-      list.forEach((u, k) => { const f = (k - (list.length - 1) / 2) * 6; counter(c, u, X(i) + f, Y(i) - f, { sel: u.id === V.sel, lod: z > 0.6, phase: V.phase }); });
+      const list = us.filter(u => !an.has(u.id)); if (on.size) list.sort((a, b) => on.has(a.id) - on.has(b.id));
+      list.forEach((u, k) => { const f = (k - (list.length - 1) / 2) * 6; counter(c, u, X(i) + f, Y(i) - f, { sel: on.has(u.id), lod: z > 0.6, phase: V.phase }); });
       if (list.length > 1) { c.fillStyle = C.ink; c.beginPath(); c.arc(X(i) - 24, Y(i) - 17, 8, 0, 7); c.fill(); c.fillStyle = '#fff'; c.font = `700 11px ${BODY}`; c.textAlign = 'center'; c.textBaseline = 'middle'; c.fillText(list.length, X(i) - 24, Y(i) - 16.5); }
     }
     for (const t of cities) if (vis(t.hex)) { const k = keys[t.n], o2 = cntAt(t.hex); if (z < 0.42 && t.size < 2 && !k) continue; label(c, (k ? '★' : '') + t.n, X(t.hex), Y(t.hex) + (o2 && big ? 28 : 13 + t.size * 3.4), (t.size > 2 ? 17 : t.size > 1 ? 15 : 13) / Math.max(0.62, Math.min(1, z * 1.15)), S.own[t.hex] === 1 ? '#7a1c12' : C.ink); }
@@ -200,6 +202,12 @@
       const near = p => Math.max(...t.f.map(f => { const dx = X(f) - X(t.h), dy = Y(f) - Y(t.h); return (dx * p[0] + dy * p[1]) / Math.hypot(dx, dy); }));
       const p = [[25, -19], [25, 13], [-25, 13]].sort((a, b) => near(a) - near(b))[0]; badge(c, t.win ? '破' : '守', X(t.h) + p[0], Y(t.h) + p[1], t.win ? C.red : C.cn);
     }
+    if (V.plan) { // 编组行军预览：虚线指向各军落脚格，圆标为到达数
+      const to = new Map(), p = new Path2D(); for (const q of V.plan) { to.set(q.to, (to.get(q.to) || 0) + 1); p.moveTo(X(q.u.hex), Y(q.u.hex)); p.lineTo(X(q.to), Y(q.to)); }
+      c.strokeStyle = C.white; c.lineWidth = 6 * lw; c.stroke(p); c.strokeStyle = C.cn; c.lineWidth = 3 * lw; c.setLineDash([9 * lw, 7 * lw]); c.stroke(p); c.setLineDash([]);
+      for (const [i, n] of to) { const k = cntAt(i) ? 1 : 0; badge(c, n, X(i) + 25 * k, Y(i) + 13 * k, C.cn); }
+    }
+    if (V.box) { const [x0, y0, x1, y1] = V.box; c.fillStyle = 'rgba(29,63,115,.16)'; c.fillRect(x0, y0, x1 - x0, y1 - y0); c.strokeStyle = C.white; c.lineWidth = 4 / z; c.strokeRect(x0, y0, x1 - x0, y1 - y0); c.strokeStyle = C.cn; c.lineWidth = 2 / z; c.strokeRect(x0, y0, x1 - x0, y1 - y0); }
     // 行军动画
     let live = false;
     if (st) {

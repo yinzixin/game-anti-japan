@@ -164,6 +164,24 @@
     touch(S);
     return path;
   }
+  /* 多军合兵一处：够得着的先进驻目标格（每格至多 STACK 个军，守备强的优先），其余就近靠拢；
+     目标不在敌控制区时，靠拢的军也不踏入敌控制区。只排计划不落子，返回按执行顺序的 [{ u, to }]。
+     F 为到目标格的代价场，R 为 Map(编号 → reach 结果)，可省 */
+  function gather(S, us, h, F, R) {
+    const out = [], rest = [], mv = new Map(), n = j => at(S, j).length + (mv.get(j) || 0), R0 = u => R?.get(u.id) || reach(S, u);
+    const go = (u, to) => { mv.set(u.hex, (mv.get(u.hex) || 0) - 1); mv.set(to, (mv.get(to) || 0) + 1); out.push({ u, to }); };
+    for (const u of us.filter(u => u.hex !== h).sort((a, b) => unitDef(b) - unitDef(a))) { const r = R0(u); if (r.has(h) && n(h) < STACK) go(u, h); else rest.push([u, r]); }
+    for (const [u, r] of rest.sort((a, b) => F[a[0].hex] - F[b[0].hex])) {
+      const z = view(S).zoc[foe(u.side)]; let to = -1, b = F[u.hex] - 0.01;
+      for (const [j, e] of r) {
+        if (j === h || j === u.hex || n(j) >= STACK || (z[j] && !z[h])) continue;
+        const s = F[j] + (S.own[j] === sideNo(u.side) ? 0 : 0.5) + e.c * 0.001;
+        if (s < b) { b = s; to = j; }
+      }
+      if (to >= 0) go(u, to);
+    }
+    return out;
+  }
   /* 铁路输送：沿己方铁路，起止都不在敌控制区 */
   function railReach(S, u) {
     const out = new Set(), m = map(S), v = view(S), ez = v.zoc[foe(u.side)], me = sideNo(u.side);
@@ -414,25 +432,31 @@
 
   /* ---------- 部队行动 ---------- */
   const canAct = u => !u.acted && !u.busy;
+  const canDig = (S, u) => canAct(u) && !u.moved && S.res.arms >= 1 && u.dig < 4;
   function dig(S, u) { // 构筑工事
-    if (!canAct(u) || u.moved || S.res.arms < 1 || u.dig >= 4) return false;
+    if (!canDig(S, u)) return false;
     u.dig = Math.min(4, u.dig + 2); u.acted = 1; u.mp = 0; u.dug = 1; S.res.arms -= 1; touch(S); return true;
   }
-  function reinfNeed(S, u) {
+  function reinfNeed(S, u, res = S.res) {
     if (!canAct(u) || u.moved) return null;
     const lv = supLevel(supplies(S, 'CN')[u.hex]);
     if (!lv && u.type !== 'gue') return null;
     const z = view(S).zoc.JP[u.hex], c = cityOn(S, u.hex), rate = (z ? 0.14 : c ? 0.4 : 0.28) * (lv === 2 ? 1 : 0.6);
-    const amt = Math.min(u.max - u.str, u.max * rate, S.res.men);
+    const amt = Math.min(u.max - u.str, u.max * rate, res.men);
     if (amt < 0.4) return null;
     const ak = { elite: 0.75, mech: 1.1, inf: 0.42, cav: 0.5, weak: 0.28, gue: 0.18 }[u.type];
-    const n = Math.min(amt, S.res.arms / ak);
+    const n = Math.min(amt, res.arms / ak);
     return n < 0.4 ? null : { n, arms: n * ak };
   }
   function reinforce(S, u) {
     const q = reinfNeed(S, u); if (!q) return 0;
     u.exp *= u.str / (u.str + q.n); u.str += q.n; S.flow.CN.fill += q.n; S.res.men = Math.max(0, S.res.men - q.n); S.res.arms = Math.max(0, S.res.arms - q.arms); u.acted = 1; u.mp = 0; touch(S);
     return q.n;
+  }
+  function reinfPlan(S, us) { // 多军一并补充：缺额最大的先补，逐个扣库存；只估算不执行
+    const res = { men: S.res.men, arms: S.res.arms }, o = { list: [], n: 0, arms: 0 };
+    for (const u of us.slice().sort((a, b) => a.str / a.max - b.str / b.max)) { const q = reinfNeed(S, u, res); if (!q) continue; res.men -= q.n; res.arms -= q.arms; o.list.push(u); o.n += q.n; o.arms += q.arms; }
+    return o;
   }
   function canRefit(S, u) { const c = cityOn(S, u.hex); return u.side === 'CN' && (u.type === 'inf' || u.type === 'weak') && canAct(u) && !u.moved && c && c.size > 1 && S.own[u.hex] === 0 && !view(S).zoc.JP[u.hex] && S.res.arms >= REFIT.arms; }
   function refit(S, u) { if (!canRefit(S, u)) return false; S.res.arms -= REFIT.arms; u.busy = REFIT.t; u.to = u.type === 'weak' ? 'inf' : 'elite'; u.acted = 1; u.mp = 0; touch(S); return true; }
@@ -656,7 +680,7 @@
     return o;
   };
 
-  root.ENG = { STACK, FULL, LIMIT, TERR, TYPES, TRAITS, STANCE, REC, REFIT, DRAFT, TAX, DIFF, GRADES, Heap, rnd, map, scen, date, dateStr, weather, view, touch, at, enemyAt, cityOn, owns, sideNo, foe, unit, T, maxMp, stepCost, blocked, reach, move, railReach, railMove,
-    supplies, supLevel, unitAtk, unitDef, defenders, plan, battle, artyCost, canAct, dig, reinfNeed, reinforce, canRefit, refit, sabotage, recruitAt, recruit, income, upkeep, endSide, endTurn, beginTurn, applyFx, vps, score, grade, outcome, loss, totals, newGame, save, load, place, num, log, naval, garMax, clamp, r1 };
+  root.ENG = { STACK, FULL, LIMIT, TERR, TYPES, TRAITS, STANCE, REC, REFIT, DRAFT, TAX, DIFF, GRADES, Heap, rnd, map, scen, date, dateStr, weather, view, touch, at, enemyAt, cityOn, owns, sideNo, foe, unit, T, maxMp, stepCost, blocked, reach, move, gather, railReach, railMove,
+    supplies, supLevel, unitAtk, unitDef, defenders, plan, battle, artyCost, canAct, canDig, dig, reinfNeed, reinfPlan, reinforce, canRefit, refit, sabotage, recruitAt, recruit, income, upkeep, endSide, endTurn, beginTurn, applyFx, vps, score, grade, outcome, loss, totals, newGame, save, load, place, num, log, naval, garMax, clamp, r1 };
   if (typeof module !== 'undefined') module.exports = root.ENG;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

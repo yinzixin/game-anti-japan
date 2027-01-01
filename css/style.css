@@ -66,7 +66,7 @@ main{display:grid;grid-template-columns:minmax(0,1fr) 348px;min-height:0}
 #enemy{position:absolute;left:50%;top:12px;transform:translateX(-50%);display:flex;gap:14px;align-items:center;background:var(--red);padding:6px 8px 6px 18px;border-radius:3px;width:max-content;max-width:calc(100% - 20px);line-height:1.3}
 #enemy.own{background:#2c5a9e}
 #enemy button{background:var(--ink);white-space:nowrap}
-#toast{position:absolute;left:50%;top:14px;transform:translateX(-50%);background:var(--paper);color:var(--ink);padding:9px 18px;border-radius:3px;font-weight:600;max-width:86%;margin:0;text-align:center}
+#toast{position:absolute;left:50%;top:14px;transform:translateX(-50%);background:var(--paper);color:var(--ink);padding:9px 18px;border-radius:3px;font-weight:600;width:max-content;max-width:86%;margin:0;text-align:center}
 #panel{overflow-y:auto;padding:16px 16px 26px;background:var(--ink2)}
 #panel h2{font-size:24px}
 #panel h3{font-size:16px;margin:18px 0 6px}
@@ -85,6 +85,7 @@ main{display:grid;grid-template-columns:minmax(0,1fr) 348px;min-height:0}
 .chips button{padding:4px 11px;font-size:14px;display:grid;line-height:1.25;text-align:left}
 .chips button[aria-pressed=true]{background:var(--paper);color:var(--ink)}
 .chips button[aria-pressed=true] small{color:#5a5048}
+.chips+.acts{margin-top:6px}
 .jp{color:#f0b56a}
 .odds{display:flex;height:34px;font-weight:700;font-size:15px;margin:10px 0 4px}
 .odds span{display:grid;place-items:center;overflow:hidden;white-space:nowrap}
@@ -119,6 +120,8 @@ dialog.solemn button{background:var(--ink3)}
 .choices{display:grid;gap:8px;margin-top:16px}
 .choices button{text-align:left;padding:11px 16px;display:grid}
 .choices b{font-size:17px}
+dialog h3.all{display:flex;justify-content:space-between;align-items:center;gap:12px}
+dialog h3.all button{font-size:14px;font-weight:400}
 .list{list-style:none;margin:0;padding:0}
 .list li{display:flex;gap:12px;justify-content:space-between;align-items:center;padding:7px 0;border-top:1px solid #d9d2c5;font-size:15px}
 .list li[data-h]{cursor:pointer}.list li[data-h]:hover{background:#ebe6db}

@@ -7,10 +7,12 @@
   const savePref = () => store.set('pref', JSON.stringify(pref));
   const map = $('map'), dlg = $('dlg'), panel = $('panel');
   let S = null, undo = [], lastSave = null, busy = false, skip = false, dirty = true, tab = 'sit';
-  const V = { S: null, cam: { x: 1100, y: 1100, z: 0.8 }, sel: 0, selHex: -1, reach: null, rail: null, targets: null, atk: null, sup: false, hover: -1, anim: [], fx: [], phase: true, look: -1 };
+  const V = { S: null, cam: { x: 1100, y: 1100, z: 0.8 }, sel: 0, many: [], multi: false, R: null, plan: null, box: null, selHex: -1, reach: null, rail: null, targets: null, atk: null, sup: false, hover: -1, anim: [], fx: [], phase: true, look: -1 };
   const n0 = v => Math.round(v), n1 = v => (Math.round(v * 10) / 10).toFixed(1), k2 = v => v >= 10 ? n1(v / 10) + '万' : n1(v) + '千', sg = v => (v >= 0 ? '+' : '−') + Math.abs(Math.round(v));
   const few = l => l.length > 3 ? `${l.slice(0, 2).join('、')}等 ${l.length} 部` : l.join('、');
   const sel = () => S && V.sel ? E.unit(S, V.sel) : null;
+  /* 编组：选中两个以上的军时 V.many 存各军编号、V.sel 为 0；单选时反之 */
+  const group = () => S ? V.many.map(i => E.unit(S, i)).filter(Boolean) : [], picked = () => V.many.length ? V.many : V.sel ? [V.sel] : [];
   const redraw = () => { dirty = true; };
 
   /* ---------- 画布与镜头 ---------- */
@@ -48,45 +50,84 @@
   /* ---------- 存档 ---------- */
   function persist() { if (!S) return; lastSave = E.save(S); store.set('auto', lastSave); }
   const pushUndo = () => { undo.push(E.save(S)); if (undo.length > 25) undo.shift(); };
-  function doUndo() { if (busy || !undo.length) return; const id = V.sel; S = V.S = E.load(undo.pop()); choose(E.unit(S, id)); persist(); toast('已撤回一步'); }
+  function doUndo() { if (busy || !undo.length) return; const ids = picked(); S = V.S = E.load(undo.pop()); select(ids); persist(); toast('已撤回一步'); }
 
   /* ---------- 选择 ---------- */
+  const foes = us => [...new Set(us.filter(E.canAct).flatMap(u => [0, 1, 2, 3, 4, 5].map(d => G.nb(u.hex, d))).filter(j => j >= 0 && E.defenders(S, j, 'CN')))];
   function choose(u, go) {
-    V.atk = null; V.look = -1; V.railMode = false; V.rail = null;
+    V.atk = null; V.look = -1; V.railMode = false; V.rail = null; V.many = []; V.R = V.plan = null;
     if (!u || u.side !== 'CN') { V.sel = 0; V.selHex = -1; V.reach = V.targets = null; render(); return; }
     V.sel = u.id; V.selHex = u.hex; tab = 'unit';
     V.reach = E.canAct(u) && u.mp > 0 ? E.reach(S, u) : null;
-    V.targets = E.canAct(u) ? [0, 1, 2, 3, 4, 5].map(d => G.nb(u.hex, d)).filter(j => j >= 0 && E.defenders(S, j, 'CN')) : null;
+    V.targets = foes([u]);
     if (go) pan(u.hex, 260, true);
     render();
   }
+  const movers = us => us.filter(u => E.canAct(u) && u.mp > 0 && !u.post); // 驻守的军不随编组移动
+  function select(ids, go) { // 选中若干军，不足两个则退回单选
+    const us = [...new Set(ids)].map(i => E.unit(S, i)).filter(u => u?.side === 'CN'); if (us.length < 2) { choose(us[0], go); return; }
+    V.atk = null; V.look = -1; V.railMode = false; V.rail = V.plan = V.reach = null; V.sel = 0; V.selHex = -1; V.many = us.map(u => u.id); tab = 'unit';
+    const mv = movers(us); V.R = new Map(mv.map(u => [u.id, E.reach(S, u)])); V.targets = foes(us);
+    if (mv.length) { // 各军可达范围的并集，n 为够得着的军数
+      V.reach = new Map();
+      for (const u of mv) for (const [h, e] of V.R.get(u.id)) { const here = h === u.hex; if (!here && !e.end) continue; const q = V.reach.get(h) || { n: 0, end: false }; q.n++; if (!here) q.end = true; V.reach.set(h, q); }
+      for (const q of V.reach.values()) q.part = q.n < mv.length;
+    }
+    if (go) pan(us[0].hex, 260, true);
+    render();
+  }
+  function toggle(us) { const ids = picked(), all = us.every(u => ids.includes(u.id)); select(all ? ids.filter(i => !us.some(u => u.id === i)) : ids.concat(us.map(u => u.id))); }
+  const inBox = b => S.units.filter(u => u.side === 'CN' && (R.X(u.hex) - b[0]) * (R.X(u.hex) - b[2]) <= 0 && (R.Y(u.hex) - b[1]) * (R.Y(u.hex) - b[3]) <= 0).map(u => u.id);
   function look(h) { V.look = h; V.atk = null; tab = 'hex'; render(); }
   const idle = () => { const th = AI.threatMap(S); return S.units.filter(u => u.side === 'CN' && E.canAct(u) && u.mp > 0 && !u.moved && !u.post).sort((a, b) => th[b.hex] - th[a.hex] || a.id - b.id); };
   function nextIdle() { const l = idle(); if (!l.length) { toast('各军均已下达命令'); return; } const k = l.findIndex(u => u.id === V.sel); choose(l[(k + 1) % l.length], true); }
 
-  function click(h, alt) {
+  function click(h, alt, add) { // alt 右键，add 按住 Shift 或 Ctrl
     if (busy || h < 0) return;
-    const us = E.at(S, h), mine = us.length && us[0].side === 'CN', u = sel(), foe = E.defenders(S, h, 'CN');
-    if (V.railMode && u) { if (V.rail.has(h)) { pushUndo(); const from = u.hex; E.railMove(S, u, h); slide(u, [from, h]); toast(`${u.n}乘车抵${E.place(S, h)}`); choose(u); persist(); } else { choose(u); } return; }
-    if (mine && !(alt && u && V.reach?.get(h)?.end)) { const k = us.findIndex(x => x.id === V.sel); if (u && !us.includes(u) && V.reach?.get(h)?.end) { V.join = u.id; } else V.join = 0; const j = V.join; choose(us[(k + 1) % us.length]); V.join = j; if (j) render(); return; }
+    const us = E.at(S, h), mine = us.length && us[0].side === 'CN', u = sel(), g = V.many, can = V.reach?.get(h)?.end, foe = E.defenders(S, h, 'CN');
+    if (V.railMode && (u || g.length)) { if (V.rail.has(h)) railTo(h); else select(picked()); return; }
+    if (mine && !alt && (add || V.multi)) { toggle(us); return; }
+    if (add) return; // 多选时点偏了，不当作移动
+    if (mine && !(alt && (can || g.length))) { const k = us.findIndex(x => x.id === V.sel), ids = can ? picked().filter(i => !us.some(x => x.id === i)) : []; choose(us[(k + 1) % us.length]); V.join = ids.length ? { ids, h } : null; if (V.join) render(); return; }
     if (foe && S.own[h] !== undefined && foe[0].side === 'JP') { openAttack(h); return; }
+    if (g.length && V.reach) { if (can) marchAll(g, h); else toast(mine ? '此格已满，或选中的军本回合到不了' : '选中的军本回合到不了这里'); return; }
     if (u && V.reach?.get(h)?.end && h !== u.hex) { march(u, h); return; }
     if (u && V.reach) { choose(null); look(h); return; }
     look(h);
   }
   function slide(u, path) { if (calm) return; V.anim = V.anim.filter(a => a.id !== u.id); V.anim.push({ id: u.id, path, t0: performance.now(), dur: Math.min(520, 130 * (path.length - 1) + 60) }); const a = V.anim[V.anim.length - 1]; setTimeout(() => { V.anim = V.anim.filter(x => x !== a); redraw(); }, a.dur); redraw(); }
   function march(u, h) { pushUndo(); const p = E.move(S, u, h); if (!p) { undo.pop(); return; } slide(u, p); choose(u); persist(); }
+  const tell = (p, h, n) => { const a = p.filter(q => q.to === h).length, b = p.length - a, c = n - p.length; return [a && `${a} 个军抵达`, b && `${b} 个军停在附近`, c > 0 && `${c} 个军不动`].filter(Boolean).join('，'); };
+  const away = (ids, h) => ids.filter(i => E.unit(S, i)?.hex !== h).length;
+  function marchAll(ids, h) { // 编组行军：整体算一步，可一次撤回
+    const p = E.gather(S, movers(ids.map(i => E.unit(S, i)).filter(Boolean)), h, AI.field(S, 'CN', h)), t = tell(p, h, away(ids, h)); if (!p.length) { toast('没有可调动的军'); return; }
+    pushUndo(); for (const q of p) { const path = E.move(S, q.u, q.to); if (path) slide(q.u, path); } select(ids); persist(); toast(`${E.place(S, h)}：${t}`);
+  }
+  const preview = h => { V.plan = V.many.length && V.R && !V.railMode && !V.atk && V.reach?.get(h)?.end ? E.gather(S, movers(group()), h, AI.field(S, 'CN', h), V.R) : null; };
+  const riders = () => V.many.length ? group().filter(u => !u.post) : [sel()];
+  function railTo(h) {
+    const ids = picked(), us = riders().sort((a, b) => E.unitDef(b) - E.unitDef(a)); let n = 0;
+    pushUndo(); for (const u of us) { const from = u.hex; if (E.railMove(S, u, h)) { slide(u, [from, h]); n++; } } if (!n) undo.pop();
+    select(ids); persist(); toast(`${ids.length > 1 ? `${n} 个军` : us[0].n}乘车抵${E.place(S, h)}${n < ids.length ? `，${ids.length - n} 个军未动` : ''}`);
+  }
+  function batch(a, us) { // 编组统一下令，整体算一步
+    const ids = V.many, by = f => us.slice().sort((x, y) => f(x) - f(y));
+    if (a === 'post') { const on = us.every(u => u.post) ? 0 : 1; for (const u of us) u.post = on; select(ids); persist(); return; }
+    const [list, f, say] = { dig: [by(u => u.dig), E.dig, '构筑工事'], ref: [E.reinfPlan(S, us).list, E.reinforce, '补充兵员'], sab: [by(u => u.type === 'gue' ? 0 : 1), E.sabotage, '破坏铁路'], up: [us, E.refit, '开始换装整训'] }[a]; let n = 0;
+    pushUndo(); for (const u of list) if (f(S, u)) n++; if (!n) { undo.pop(); return; }
+    if (a === 'sab') boom(0.1); select(ids); persist(); toast(`${n} 个军${say}`);
+  }
   function openAttack(h) {
     const near = S.units.filter(u => u.side === 'CN' && E.canAct(u) && G.dist(u.hex, h) === 1);
-    if (!near.length) { V.look = h; V.atk = null; tab = 'hex'; render(); if (sel()) toast('先把部队机动到相邻格，才能发起会战'); return; }
-    near.sort((a, b) => (b.id === V.sel) - (a.id === V.sel) || E.unitAtk(b) - E.unitAtk(a));
-    const ids = near.filter(u => u.id === V.sel || (u.org > 30 && u.sup > 10)).map(u => u.id);
+    if (!near.length) { V.look = h; V.atk = null; tab = 'hex'; render(); if (picked().length) toast('先把部队机动到相邻格，才能发起会战'); return; }
+    const mine = picked(), on = u => mine.includes(u.id); near.sort((a, b) => on(b) - on(a) || E.unitAtk(b) - E.unitAtk(a));
+    const ids = near.filter(u => on(u) || (!(V.many.length && near.some(on)) && u.org > 30 && u.sup > 10)).map(u => u.id); // 编组会攻时只默认勾选编组内的军
     V.atk = { h, near: near.map(u => u.id), ids: ids.length ? ids : [near[0].id], arty: false, air: false, adv: 1 }; V.reach = null; V.targets = null; tab = 'atk'; render();
   }
   function fight() {
     const a = V.atk; if (!a || !a.ids.length) return;
     const res = E.battle(S, a.ids, a.h, { arty: a.arty, air: a.air, adv: a.adv }); if (!res) return;
-    undo = []; showBattle(res, 1); persist(); V.atk = null; V.look = a.h; tab = 'res'; V.res = res; V.sel = 0; V.selHex = -1; render();
+    undo = []; showBattle(res, 1); persist(); V.atk = null; V.look = a.h; tab = 'res'; V.res = res; V.sel = 0; V.many = []; V.selHex = -1; render();
   }
   function showBattle(r, k, staged) {
     const t = performance.now(), F = (o, d, dur) => V.fx.push(Object.assign(o, { t0: t + d * k, dur: dur * k }));
@@ -114,14 +155,14 @@
     $('date').textContent = E.dateStr(S); const w = E.weather(S); $('wx').textContent = `${w.n}，第 ${S.turn} / ${E.scen(S).turns} 回合`; $('wx').title = w.d;
     $('res').innerHTML = L('兵员', n0(S.res.men) + '千', '每回合 ' + sg(inc.men), S.res.men < 10) + L('粮草', n0(S.res.grain), `收 ${n0(inc.grain)}，耗 ${n0(eat)}`, S.res.grain < eat) + L('军械', n0(S.res.arms), '每回合 ' + sg(inc.arms), S.res.arms < 8) + L('民心', n0(S.will), S.will > 65 ? '高昂' : S.will > 35 ? '尚稳' : '低落', S.will < 30) + L('空军', `${S.air.CN}/${S.airMax.CN}`, '可用架次') + L('车皮', `${S.rail.CN}/${S.railMax.CN}`, '铁路输送') + L('日军', k2(jp.str), `我军 ${k2(cn.str)}`).replace('<li class=""', '<li class="foe"');
     $('end').disabled = busy; const k = busy ? 0 : idle().length; $('end').textContent = S.over ? '查看战果' : k ? `结束回合（${k} 军待命）` : '结束回合';
-    $('tools').innerHTML = [['sit', '态势'], ['units', '部队'], ['next', '下一待命军'], ['undo', '撤回'], ['sup', '补给图'], ['trace', '敌攻标示'], ['rec', '征募'], ['gov', '军政'], ['log', '战报'], ['auto', '参谋代管'], ['help', '战法'], ['menu', '存档与设置']].map(([a, t]) => `<button data-t="${a}" ${a === 'sup' ? `aria-pressed="${V.sup}"` : a === 'trace' ? `aria-pressed="${pref.trace}"` : ''} ${(busy && !['sup', 'trace', 'help'].includes(a)) || (a === 'undo' && !undo.length) ? 'disabled' : ''}>${t}</button>`).join('');
-    $('legend').hidden = !V.sup;
+    $('tools').innerHTML = [['sit', '态势'], ['units', '部队'], ['multi', '多选'], ['next', '下一待命军'], ['undo', '撤回'], ['sup', '补给图'], ['trace', '敌攻标示'], ['rec', '征募'], ['gov', '军政'], ['log', '战报'], ['auto', '参谋代管'], ['help', '战法'], ['menu', '存档与设置']].map(([a, t]) => `<button data-t="${a}" ${a === 'sup' ? `aria-pressed="${V.sup}"` : a === 'multi' ? `aria-pressed="${V.multi}"` : a === 'trace' ? `aria-pressed="${pref.trace}"` : ''} ${(busy && !['sup', 'trace', 'help'].includes(a)) || (a === 'undo' && !undo.length) ? 'disabled' : ''}>${t}</button>`).join('');
+    $('legend').hidden = !V.sup; map.style.cursor = V.multi ? 'crosshair' : '';
     const u = sel();
-    panel.innerHTML = tab === 'atk' && V.atk ? pAttack() : tab === 'res' && V.res ? pResult(V.res) : tab === 'hex' && V.look >= 0 ? pHex(V.look) : u ? pUnit(u) : pSit();
+    panel.innerHTML = tab === 'atk' && V.atk ? pAttack() : tab === 'res' && V.res ? pResult(V.res) : tab === 'hex' && V.look >= 0 ? pHex(V.look) : V.many.length ? pGroup(group()) : u ? pUnit(u) : pSit();
   }
   function pSit() {
     const cn = force('CN'), jp = force('JP'), mx = Math.max(cn.str, jp.str, 1), sc = E.scen(S), s = E.score(S), g = E.grade(S), nx = g ? sc.grades[g - 1] - s.total : 0;
-    const tip = pref.tip < 3 && S.turn <= 2 ? `<p class="sub">点选地图上的蓝色兵牌即可下令：点亮格移动，点红框敌军发起会战。按空格可跳到下一支待命的军。</p>` : '';
+    const tip = pref.tip < 3 && S.turn <= 2 ? `<p class="sub">点选地图上的蓝色兵牌即可下令：点亮格移动，点红框敌军发起会战。按住 Shift 点选或拖框可选中多个军，一起下令。按空格可跳到下一支待命的军。</p>` : '';
     return `<h2>${sc.n}</h2><p class="sub">${sc.goal}</p>${tip}
     <h3>敌我兵力</h3><div class="bars">${bar('我军', cn.str, mx, k2(cn.str), 'c')}${bar('日军', jp.str, mx, k2(jp.str), 'j')}</div>
     <p class="sub">我军 ${cn.n} 个军，日军 ${jp.n} 个师团、旅团，不含城市守备队。日军人少而火力强，不能只比人数。</p><button data-a="foes">查看日军序列</button>
@@ -129,13 +170,13 @@
     <h3>必争之地</h3><table class="keys"><tr><th>城市</th><th>分值</th><th>现状</th><th>史实</th></tr>${Object.entries(sc.keys).sort((a, b) => b[1] - a[1]).map(([n, v]) => { const h = sc.hist[n], jp = E.owns(S, n, 'JP'); return `<tr data-h="${G.cityByName[n].hex}"><td>${n}</td><td>${v}</td><td class="${jp ? 'lost' : ''}">${jp ? '日占' : '我军'}</td><td>${h ? `${h[1]}月${h[2]}日失` : '未失'}</td></tr>`; }).join('')}</table>`;
   }
   function pUnit(u) {
-    const t = E.T(u), d = E.supplies(S, 'CN')[u.hex], lv = E.supLevel(d), mates = E.at(S, u.hex), can = E.canAct(u), rn = E.reinfNeed(S, u), m = E.map(S), jn = V.join && E.unit(S, V.join), c = E.cityOn(S, u.hex);
+    const t = E.T(u), d = E.supplies(S, 'CN')[u.hex], lv = E.supLevel(d), mates = E.at(S, u.hex), can = E.canAct(u), rn = E.reinfNeed(S, u), m = E.map(S), jn = V.join?.h === u.hex ? V.join.ids.map(i => E.unit(S, i)).filter(Boolean) : [], c = E.cityOn(S, u.hex);
     const why = u.busy ? `换装整训，还需 ${u.busy} 回合` : u.acted ? '本回合已行动' : u.mp <= 0 ? '机动力已尽，仍可会战' : `机动力 ${n1(u.mp)}`;
     return `<h2>${u.n}</h2><p class="sub">${u.ag}，${u.cmd}，${t.n}${u.exp >= 1 ? `，${['', '老练', '精锐', '百战'][Math.floor(u.exp)]}` : ''}<br>${E.place(S, u.hex)}（${ground(u.hex)}）</p>
     <div class="bars">${bar('兵力', u.str, u.max, `${n1(u.str)} / ${u.max} 千`)}${bar('士气', u.org, 100, n0(u.org), u.org < 35 ? 'x' : '')}${bar('粮弹', u.sup, 100, n0(u.sup), u.sup < 25 ? 'x' : 'w')}${bar('工事', u.dig, 4, `${u.dig} 级`)}</div>
     <div class="pair"><span>攻击力 <b>${n0(E.unitAtk(u))}</b></span><span>防御力 <b>${n0(E.unitDef(u) * (1 + 0.12 * u.dig))}</b></span><span>补给 <b class="${lv ? '' : 'dn'}">${lvN[lv]}</b></span><span>${why}</span></div>
     ${u.tr.length ? `<ul class="mods" style="margin-top:8px">${u.tr.map(x => `<li><b>${x}</b><span style="text-align:right">${E.TRAITS[x]}</span></li>`).join('')}</ul>` : ''}
-    ${jn ? `<div class="acts"><button class="go wide" data-a="join">命${jn.n}移入此格<small>与${u.n}合兵，每格至多 ${E.STACK} 个军</small></button></div>` : ''}
+    ${jn.length ? `<div class="acts"><button class="go wide" data-a="join">命${jn.length > 1 ? ` ${jn.length} 个军` : jn[0].n}移入此格<small>与${u.n}合兵，每格至多 ${E.STACK} 个军</small></button></div>` : ''}
     <h3>守备方针</h3><div class="seg">${Object.entries(E.STANCE).map(([k, s]) => `<button data-s="${k}" aria-pressed="${u.st === k}" title="${s.d}">${s.n}</button>`).join('')}</div><p class="sub">${E.STANCE[u.st].d}</p>
     <div class="acts">
       <button data-a="dig" ${can && !u.moved && u.dig < 4 && S.res.arms >= 1 ? '' : 'disabled'}>构筑工事<small>工事 +2，军械 1</small></button>
@@ -145,7 +186,26 @@
       <button data-a="up" ${E.canRefit(S, u) ? '' : 'disabled'}>换装整训<small>${c && c.size > 1 ? `军械 ${E.REFIT.arms}，${E.REFIT.t} 回合` : '须在后方大城'}</small></button>
       <button data-a="post" aria-pressed="${!!u.post}">${u.post ? '解除驻守' : '原地驻守'}<small>${u.post ? '重新列入待命' : '不再提醒、不代管'}</small></button>
     </div>
-    ${mates.length > 1 ? `<h3>同格部队</h3><div class="chips">${mates.map(x => `<button data-u="${x.id}" aria-pressed="${x === u}">${x.n}<small>${n1(x.str)}千，士气${n0(x.org)}</small></button>`).join('')}</div>` : ''}`;
+    ${mates.length > 1 ? `<h3>同格部队</h3><div class="chips">${mates.map(x => `<button data-u="${x.id}" aria-pressed="${x === u}">${x.n}<small>${n1(x.str)}千，士气${n0(x.org)}</small></button>`).join('')}</div><div class="acts"><button class="wide" data-a="stack">选中此格全部 ${mates.length} 个军</button></div>` : ''}`;
+  }
+  function pGroup(us) { // 编组面板
+    const sum = f => us.reduce((a, u) => a + f(u), 0), str = sum(u => u.str), avg = k => sum(u => u[k] * u.str) / str, can = us.filter(E.canAct).length, post = us.filter(u => u.post).length, lo = us.filter(u => !E.supLevel(E.supplies(S, 'CN')[u.hex])).length;
+    const dig = Math.min(us.filter(u => E.canDig(S, u)).length, Math.floor(S.res.arms)), rf = E.reinfPlan(S, us), sab = new Set(us.filter(u => E.canAct(u) && E.map(S).rail[u.hex] && !S.broken[u.hex]).map(u => u.hex)).size, fit = us.filter(u => E.canRefit(S, u)).length, up = Math.min(fit, Math.floor(S.res.arms / E.REFIT.arms)), rail = riders().some(u => E.railReach(S, u).size);
+    const hs = new Set(us.map(u => u.hex)), near = S.units.filter(u => u.side === 'CN' && hs.has(u.hex)).sort((a, b) => a.hex - b.hex), st = u => u.busy ? '，整训中' : u.acted ? '，已行动' : u.post ? '，驻守' : u.moved ? `，机动力 ${n1(u.mp)}` : '';
+    const B = (a, t, n, d) => `<button data-a="${a}" ${n ? '' : 'disabled'}>${t}<small>${d}</small></button>`;
+    return `<h2>已选 ${us.length} 个军</h2><p class="sub">${can} 个可行动${post ? `，${post} 个驻守（不随编组移动）` : ''}${lo ? `，<span class="dn">${lo} 个补给断绝</span>` : ''}。点亮格一起移动，点红框敌军会攻。每格至多 ${E.STACK} 个军，多出的停在附近。</p>
+    <div class="bars">${bar('兵力', str, sum(u => u.max), k2(str))}${bar('士气', avg('org'), 100, n0(avg('org')), avg('org') < 35 ? 'x' : '')}${bar('粮弹', avg('sup'), 100, n0(avg('sup')), avg('sup') < 25 ? 'x' : 'w')}</div>
+    <h3>守备方针</h3><div class="seg">${Object.entries(E.STANCE).map(([k, s]) => `<button data-s="${k}" aria-pressed="${us.every(u => u.st === k)}" title="${s.d}">${s.n}</button>`).join('')}</div>
+    <h3>统一下令</h3><div class="acts">
+      ${B('dig', '构筑工事', dig, dig ? `${dig} 个军，军械 ${dig}` : S.res.arms < 1 ? '军械不足' : '没有可施工的军')}
+      ${B('ref', '补充兵员', rf.list.length, rf.list.length ? `${rf.list.length} 个军，+${n1(rf.n)}千，军械 ${n1(rf.arms)}` : '没有可补充的军')}
+      ${B('rail', '铁路输送', rail, `余 ${S.rail.CN} 次，起讫须离敌`)}
+      ${B('sab', '破坏铁路', sab, sab ? `${sab} 处，断路数回合` : '不在完好的铁路上')}
+      ${B('up', '换装整训', up, up ? `${up} 个军，军械 ${up * E.REFIT.arms}，${E.REFIT.t} 回合` : S.res.arms < E.REFIT.arms ? `军械不足 ${E.REFIT.arms}` : '须在后方大城')}
+      ${B('post', post === us.length ? '解除驻守' : '原地驻守', 1, post === us.length ? '重新列入待命' : '不再提醒、不代管')}
+    </div>
+    <h3>编组</h3><p class="sub">点选可移出，或加入同格的军。</p><div class="chips">${near.map(u => `<button data-g="${u.id}" aria-pressed="${V.many.includes(u.id)}">${u.n}<small>${E.place(S, u.hex)}，${n1(u.str)}千${st(u)}</small></button>`).join('')}</div>
+    <div class="acts"><button class="wide" data-a="sit">取消选择</button></div>`;
   }
   function pHex(h) {
     const us = E.at(S, h), c = E.cityOn(S, h), m = E.map(S), t = E.TERR[m.terr[h]], jp = S.own[h] === 1;
@@ -179,26 +239,29 @@
   }
 
   panel.addEventListener('click', e => {
-    const b = e.target.closest('button,tr[data-h]'); if (!b || busy) return; const u = sel(), a = b.dataset.a, D = b.dataset;
+    const b = e.target.closest('button,tr[data-h]'); if (!b || busy) return; const u = sel(), g = group(), a = b.dataset.a, D = b.dataset;
     if (D.h) { pan(+D.h, 260, true); return; }
-    if (D.u) { choose(E.unit(S, +D.u)); return; }
-    if (D.s && u) { pushUndo(); for (const x of e.shiftKey ? E.at(S, u.hex) : [u]) x.st = D.s; persist(); render(); return; }
+    if (D.u && !(e.shiftKey || e.ctrlKey || e.metaKey)) { choose(E.unit(S, +D.u)); return; }
+    if (D.g || D.u) { toggle([E.unit(S, +(D.g || D.u))]); return; }
+    if (D.s && (u || g.length)) { pushUndo(); for (const x of g.length ? g : e.shiftKey ? E.at(S, u.hex) : [u]) x.st = D.s; persist(); render(); return; }
+    if (g.length && ['dig', 'ref', 'sab', 'up', 'post'].includes(a)) { batch(a, g); return; }
     if (D.p) { const i = +D.p, k = V.atk; k.ids = k.ids.includes(i) ? k.ids.filter(x => x !== i) : k.ids.concat(i); render(); return; }
     if (D.n) { V.atk.adv = +D.n; render(); return; }
     const act = f => { pushUndo(); if (f()) { persist(); choose(E.unit(S, u.id)); } else undo.pop(); };
     if (a === 'dig') act(() => E.dig(S, u)); else if (a === 'ref') act(() => E.reinforce(S, u)); else if (a === 'sab') act(() => { const ok = E.sabotage(S, u); if (ok) boom(0.1); return ok; }); else if (a === 'up') act(() => E.refit(S, u));
     else if (a === 'post') { u.post = u.post ? 0 : 1; persist(); render(); }
-    else if (a === 'rail') { V.railMode = true; V.rail = E.railReach(S, u); V.reach = null; toast('选择铁路沿线的目的地'); redraw(); }
-    else if (a === 'join') { const j = E.unit(S, V.join), h = u.hex; V.join = 0; choose(j); march(j, h); }
+    else if (a === 'rail') { V.railMode = true; V.rail = new Set(riders().flatMap(x => [...E.railReach(S, x)])); V.reach = V.plan = null; toast('选择铁路沿线的目的地'); redraw(); }
+    else if (a === 'join') { const { ids, h } = V.join; V.join = null; if (ids.length > 1) marchAll(ids, h); else { const j = E.unit(S, ids[0]); choose(j); march(j, h); } }
+    else if (a === 'stack') select(E.at(S, u.hex).map(x => x.id));
     else if (a === 'arty' || a === 'air') { V.atk[a] = !V.atk[a]; render(); }
-    else if (a === 'fight') fight(); else if (a === 'back') choose(E.unit(S, V.sel)); else if (a === 'sit') { tab = 'sit'; V.look = -1; choose(null); }
+    else if (a === 'fight') fight(); else if (a === 'back') select(picked()); else if (a === 'sit') { tab = 'sit'; V.look = -1; choose(null); }
     else if (a === 'next') nextIdle(); else if (a === 'rec') dRecruit(V.look); else if (a === 'foes') dFoes();
   });
 
   /* ---------- 各类对话框 ---------- */
   function dUnits() {
     const g = {}; S.units.filter(u => u.side === 'CN').forEach(u => (g[u.ag] = g[u.ag] || []).push(u));
-    modal(`<h2>战斗序列</h2><p class="sub">同一集团军并肩作战有协同加成。点选可定位。</p>${Object.entries(g).sort((a, b) => b[1].length - a[1].length).map(([n, us]) => `<h3>${n}</h3><ul class="list">${us.map(u => `<li data-go="${u.id}" data-h="${u.hex}"><span><b>${u.n}</b> ${u.cmd}<br><small>${E.place(S, u.hex)}，${E.T(u).n}${u.busy ? '，整训中' : u.acted ? '，已行动' : u.post ? '，驻守' : ''}</small></span><small>${n1(u.str)}/${u.max}千<br>士气${n0(u.org)} 粮弹${n0(u.sup)}</small></li>`).join('')}</ul>`).join('')}${S.pend.some(u => u.side === 'CN') ? `<h3>在途增援</h3><ul class="list">${S.pend.filter(u => u.side === 'CN').sort((a, b) => a.t - b.t).map(u => `<li><span><b>${u.n}</b> ${u.cmd}</span><small>${E.dateStr(S, u.t)}</small></li>`).join('')}</ul>` : ''}`);
+    modal(`<h2>战斗序列</h2><p class="sub">同一集团军并肩作战有协同加成。点选可定位，“全选”可让整个集团军一起行动。</p>${Object.entries(g).sort((a, b) => b[1].length - a[1].length).map(([n, us]) => `<h3 class="all">${n}${us.length > 1 ? `<button data-ag="${esc(n)}">全选</button>` : ''}</h3><ul class="list">${us.map(u => `<li data-go="${u.id}" data-h="${u.hex}"><span><b>${u.n}</b> ${u.cmd}<br><small>${E.place(S, u.hex)}，${E.T(u).n}${u.busy ? '，整训中' : u.acted ? '，已行动' : u.post ? '，驻守' : ''}</small></span><small>${n1(u.str)}/${u.max}千<br>士气${n0(u.org)} 粮弹${n0(u.sup)}</small></li>`).join('')}</ul>`).join('')}${S.pend.some(u => u.side === 'CN') ? `<h3>在途增援</h3><ul class="list">${S.pend.filter(u => u.side === 'CN').sort((a, b) => a.t - b.t).map(u => `<li><span><b>${u.n}</b> ${u.cmd}</span><small>${E.dateStr(S, u.t)}</small></li>`).join('')}</ul>` : ''}`);
   }
   function dFoes() {
     const g = {}, f = force('JP'); S.units.filter(u => u.side === 'JP').forEach(u => (g[u.ag] = g[u.ag] || []).push(u)); const sum = l => l.reduce((a, u) => a + u.str, 0);
@@ -217,7 +280,7 @@
     ${S.train.length ? `<h3>编练中</h3><ul class="list">${S.train.map(t => `<li><span>${t.n}，${E.TYPES[t.type].n}</span><small>${E.place(S, t.hex)}，${E.dateStr(S, t.t)}成军</small></li>`).join('')}</ul>` : ''}
     <h3>补充前线</h3><p class="sub">优先补给缺额最大、未与敌接触的部队。</p><button data-m="fill">一键补充后方各军</button>`);
   }
-  function fillAll() { pushUndo(); let n = 0, k = 0; const z = E.view(S).zoc.JP; for (const u of S.units.filter(u => u.side === 'CN' && u.str < u.max * 0.92 && !z[u.hex]).sort((a, b) => a.str / a.max - b.str / b.max)) { const q = E.reinforce(S, u); if (q) { n += q; k++; } } if (!k) undo.pop(); persist(); close(); toast(k ? `补充 ${k} 个军，共 ${n1(n)} 千人` : '没有可补充的部队'); choose(null); }
+  function fillAll() { pushUndo(); let n = 0, k = 0; const z = E.view(S).zoc.JP; for (const u of E.reinfPlan(S, S.units.filter(u => u.side === 'CN' && u.str < u.max * 0.92 && !z[u.hex])).list) { const q = E.reinforce(S, u); if (q) { n += q; k++; } } if (!k) undo.pop(); persist(); close(); toast(k ? `补充 ${k} 个军，共 ${n1(n)} 千人` : '没有可补充的部队'); choose(null); }
   function dGov() {
     const i = E.income(S), e = E.upkeep(S);
     modal(`<h2>军政</h2><p class="sub">民心 ${n0(S.will)}。民心影响征兵、粮赋与士气恢复，归零即告失败。</p>
@@ -231,6 +294,7 @@
     return modal(`<h2>战法</h2><p>每回合半个月，每格约五十公里。蓝牌为我军（青色为敌后军），褐牌为日军，红线为战线，斜纹为日占区。兵牌右上数字是兵力（千人），底部横条是士气。</p>
     <h3>一个回合</h3><p>先看态势与补给，再移动、筑工事、补充或会战，最后结束回合，由日军行动。日军兵力少而精，正面硬拼往往吃亏；让它深入，断它的铁路，再合围孤军。</p>
     <h3>移动与控制区</h3><p>进入敌军相邻格即须停下。沿己方铁路行军极快；"铁路输送"可作战略调动，但每回合车皮有限。每格至多驻三个军。右键可直接把选中的军移入友军所在格。</p>
+    <h3>多选部队</h3><p>按住 Shift（或 Ctrl）点选兵牌，可逐个加入或移出；按住 Shift 拖动可框选。也可打开"多选"直接点选、拖框，触屏用此法点选；在"部队"里可全选一个集团军。选中多个军后，点亮格一起移动，先到满三个军，其余停在附近，悬停可预览；深色格各军都够得着，浅色格只有部分够得着。点敌军即以编组会攻；右侧可统一构筑工事、补充兵员、铁路输送、设守备方针。每道命令算一步，可一次撤回。</p>
     <h3>看清日军动向</h3><p>日军进攻时，目标格亮红，红箭头指出来路。回合结束后，红色虚线格与箭头留在图上，圆标"破"表示敌军得手，"守"表示守住，直到日军下一次行动；可用"敌攻标示"开关。双方总兵力见顶栏与"态势"。</p>
     <h3>会战</h3><p>点选敌军后，相邻各军可一起会攻。从多个方向夹击、同一集团军协同、炮火与空中支援都能加成；渡河进攻、番号混杂会减损。敌军无路可退时损失倍增，乃至全歼。</p>
     <h3>河川与地形</h3><p>渡中小河流进攻 ×0.85，渡长江、黄河 ×0.6，且大江隔断控制区。严冬时北方河流封冻，天险不存。</p>
@@ -238,7 +302,7 @@
     <h3>粮草与补给</h3><p>补给从后方大城沿铁路、公路、长江输送，越远越弱；路线被敌军或其控制区切断即告断绝。粮弹低于 25 士气不再恢复，耗尽则持续减员。日军同样如此，孤军深入便是战机。</p>
     <h3>征兵</h3><p>兵员来自所控城市与征兵力度。急征、加征见效快，但伤民心。伤亡过重、丢失名城也会挫伤民心。</p>
     <h3>守备方针</h3><p>固守按形势进退；死守不轻言后撤，伤亡更重；机动防御且战且退，伤亡最轻。用死守换时间，用机动防御换兵力。</p>
-    <h3>快捷键</h3><p>空格：下一待命军；回车：结束回合；Z：撤回；S：补给图；方向键：移动视野；加减号：缩放；Esc：取消选择。</p>
+    <h3>快捷键</h3><p>空格：下一待命军；回车：结束回合；Z：撤回；M：多选；S：补给图；方向键：移动视野；加减号：缩放；Esc：取消选择。</p>
     <h3>史实说明</h3><p>编制、主官与战役进程据通行战史简化，兵力与战力为便于平衡的近似值。日军师团兵力与中国一个军相当，故同列。八路军三个师以集团军所属战略单位入列。</p>`);
   }
   function dMenu() {
@@ -251,6 +315,7 @@
   dlg.addEventListener('click', e => {
     const b = e.target.closest('button,li[data-h]'); if (!b) { return; } const D = b.dataset;
     if ('x' in D) close(); else if (D.v !== undefined) close(+D.v);
+    else if (D.ag) { close(); select(S.units.filter(u => u.side === 'CN' && u.ag === D.ag).map(u => u.id), true); }
     else if (D.go) { const id = +D.go; close(); choose(E.unit(S, id), true); }
     else if (D.h) { close(); pan(+D.h, 260, true); V.fx.push({ k: 'mark', h: +D.h, t0: performance.now(), dur: 2600 }); redraw(); }
     else if (D.r) { rc.type = D.r; dRecruit(-1); } else if (D.c) { rc.hex = +D.c; dRecruit(-1); }
@@ -265,7 +330,7 @@
   $('tools').addEventListener('click', e => { const t = e.target.closest('button')?.dataset.t; if (t) tool(t); });
   function tool(t) {
     if (t === 'sup') { V.sup = !V.sup; render(); return; } if (t === 'trace') { pref.trace = !pref.trace; savePref(); render(); return; } if (t === 'help') { dHelp(); return; } if (busy) return;
-    if (t === 'sit') { tab = 'sit'; V.look = -1; choose(null); } else if (t === 'units') dUnits(); else if (t === 'next') nextIdle(); else if (t === 'undo') doUndo(); else if (t === 'rec') dRecruit(-1); else if (t === 'gov') dGov(); else if (t === 'log') dLog(); else if (t === 'menu') dMenu(); else if (t === 'auto') delegate();
+    if (t === 'sit') { tab = 'sit'; V.look = -1; choose(null); } else if (t === 'units') dUnits(); else if (t === 'multi') { V.multi = !V.multi; render(); toast(V.multi ? '多选已开：点兵牌加入或移出，鼠标拖动可框选' : '多选已关，已选的军保留'); } else if (t === 'next') nextIdle(); else if (t === 'undo') doUndo(); else if (t === 'rec') dRecruit(-1); else if (t === 'gov') dGov(); else if (t === 'log') dLog(); else if (t === 'menu') dMenu(); else if (t === 'auto') delegate();
   }
   async function delegate() {
     const ids = idle().map(u => u.id); if (!ids.length) { toast('没有待命的部队'); return; }
@@ -301,7 +366,7 @@
     await wait(800 * f); who.textContent = old;
   }
   async function endTurn() {
-    if (busy || !S) return; if (S.over) { finish(); return; } busy = true; skip = false; undo = []; choose(null); tab = 'sit'; $('enemy').querySelector('b').textContent = '日军行动中'; $('enemy').className = ''; $('enemy').hidden = false; foeTurn = true; render();
+    if (busy || !S) return; if (S.over) { finish(); return; } busy = true; skip = false; undo = []; V.multi = false; choose(null); tab = 'sit'; $('enemy').querySelector('b').textContent = '日军行动中'; $('enemy').className = ''; $('enemy').hidden = false; foeTurn = true; render();
     E.endSide(S, 'CN'); await play(AI.japan(S)); foeTurn = false; await wait(300); E.endSide(S, 'JP'); E.endTurn(S); $('enemy').hidden = true; V.fx = []; V.anim = [];
     if (S.over) { busy = false; persist(); render(); finish(); return; }
     if (pref.tip < 3) { pref.tip++; savePref(); }
@@ -356,36 +421,36 @@
     R.poster($('poster'));
   }
   $('title').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; if (b.dataset.id) { pick = b.dataset.id; cover(); } else if (b.dataset.df) { diff = b.dataset.df; cover(); } else if (b.id === 'go') start(pick, diff); else if (b.id === 'cont') resume(E.load(store.get('auto'))); });
-  function enter() { $('title').hidden = true; $('game').hidden = false; V.S = S; V.sel = 0; V.atk = V.reach = V.targets = V.rail = null; V.fx = []; V.anim = []; undo = []; tab = 'sit'; size(); }
+  function enter() { $('title').hidden = true; $('game').hidden = false; V.S = S; V.sel = 0; V.many = []; V.multi = false; V.join = V.box = V.plan = V.R = V.atk = V.reach = V.targets = V.rail = null; V.fx = []; V.anim = []; undo = []; tab = 'sit'; size(); }
   function start(id, d) { S = E.newGame(id, d, (Math.random() * 2 ** 31) | 0); enter(); V.cam.z = 0.95; pan(G.cityByName[E.scen(S).focus].hex, 0, true); openTurn(); }
   function resume(s) { S = s; enter(); const u = S.units.find(u => u.side === 'CN' && E.view(S).zoc.JP[u.hex]); V.cam.z = 0.95; pan(u ? u.hex : G.cityByName[E.scen(S).focus].hex, 0, true); render(); if (S.over) finish(); else briefing(); }
 
   /* ---------- 输入 ---------- */
   const pt = new Map(); let drag = null, pinch = 0;
   const xy = e => { const r = map.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
-  map.addEventListener('pointerdown', e => { map.setPointerCapture(e.pointerId); pt.set(e.pointerId, xy(e)); if (pt.size === 1) drag = { p: xy(e), x: V.cam.x, y: V.cam.y, moved: false, b: e.button }; else { drag && (drag.moved = true); const [a, b] = [...pt.values()]; pinch = Math.hypot(a[0] - b[0], a[1] - b[1]); } glide = null; });
+  map.addEventListener('pointerdown', e => { map.setPointerCapture(e.pointerId); pt.set(e.pointerId, xy(e)); if (pt.size === 1) { const add = e.shiftKey || e.ctrlKey || e.metaKey; drag = { p: xy(e), x: V.cam.x, y: V.cam.y, moved: false, b: e.button, add, box: (add || V.multi) && e.pointerType === 'mouse' && e.button === 0 && !busy }; } else { drag && (drag.moved = true); const [a, b] = [...pt.values()]; pinch = Math.hypot(a[0] - b[0], a[1] - b[1]); } glide = null; });
   map.addEventListener('pointermove', e => {
     const p = xy(e);
     if (pt.has(e.pointerId)) {
       pt.set(e.pointerId, p);
       if (pt.size === 2) { const [a, b] = [...pt.values()], q = Math.hypot(a[0] - b[0], a[1] - b[1]); if (pinch) zoomBy(q / pinch, (a[0] + b[0]) / 2, (a[1] + b[1]) / 2); pinch = q; return; }
-      if (drag) { const dx = p[0] - drag.p[0], dy = p[1] - drag.p[1]; if (Math.hypot(dx, dy) > 6) drag.moved = true; if (drag.moved) { V.cam.x = drag.x - dx / V.cam.z; V.cam.y = drag.y - dy / V.cam.z; clampCam(); redraw(); } }
+      if (drag) { const dx = p[0] - drag.p[0], dy = p[1] - drag.p[1]; if (Math.hypot(dx, dy) > 6) drag.moved = true; if (drag.moved && drag.box) { V.box = [...toWorld(...drag.p), ...toWorld(...p)]; $('status').textContent = `框选 ${inBox(V.box).length} 个军`; redraw(); } else if (drag.moved) { V.cam.x = drag.x - dx / V.cam.z; V.cam.y = drag.y - dy / V.cam.z; clampCam(); redraw(); } }
       return;
     }
-    if (e.pointerType === 'mouse' && S) { const h = hexAt(p[0], p[1]); if (h !== V.hover) { V.hover = h; tipLine(h); redraw(); } }
+    if (e.pointerType === 'mouse' && S) { const h = hexAt(p[0], p[1]); if (h !== V.hover) { V.hover = h; preview(h); tipLine(h); redraw(); } }
   });
-  const up = e => { const d = drag; pt.delete(e.pointerId); if (pt.size) { drag = null; return; } drag = null; pinch = 0; if (d && !d.moved && e.type === 'pointerup') { const h = hexAt(...xy(e)); if (e.pointerType !== 'mouse') tipLine(h); click(h, d.b === 2); } };
+  const up = e => { const d = drag, b = V.box; V.box = null; if (b) { redraw(); $('status').textContent = ''; } pt.delete(e.pointerId); if (pt.size) { drag = null; return; } drag = null; pinch = 0; if (b && e.type === 'pointerup' && !busy) { const ids = inBox(b); if (ids.length) select(picked().concat(ids)); return; } if (d && !d.moved && e.type === 'pointerup') { const h = hexAt(...xy(e)); if (e.pointerType !== 'mouse') tipLine(h); click(h, d.b === 2, d.add); if (e.pointerType === 'mouse') tipLine(h); } };
   map.addEventListener('pointerup', up); map.addEventListener('pointercancel', up); map.addEventListener('contextmenu', e => e.preventDefault());
-  map.addEventListener('pointerleave', () => { V.hover = -1; $('status').textContent = ''; redraw(); });
+  map.addEventListener('pointerleave', () => { V.hover = -1; V.plan = null; $('status').textContent = ''; redraw(); });
   map.addEventListener('wheel', e => { e.preventDefault(); zoomBy(Math.exp(-e.deltaY * (e.deltaMode ? 0.05 : 0.0014)), ...xy(e)); }, { passive: false });
-  function tipLine(h) { const st = $('status'); if (h < 0 || !S || E.TERR[E.map(S).terr[h]].no) { st.textContent = ''; return; } const us = E.at(S, h), e = V.reach?.get(h); st.textContent = `${E.place(S, h)}，${ground(h)}${us.length ? '：' + us.map(u => `${u.n} ${n1(u.str)}千`).join('、') : ''}${e && e.end && h !== V.selHex ? `（移动耗 ${n1(e.c)}${e.stop ? '，进入敌控制区' : ''}）` : ''}`; }
+  function tipLine(h) { const st = $('status'); if (h < 0 || !S || E.TERR[E.map(S).terr[h]].no) { st.textContent = ''; return; } const us = E.at(S, h), e = V.reach?.get(h); st.textContent = `${E.place(S, h)}，${ground(h)}${us.length ? '：' + us.map(u => `${u.n} ${n1(u.str)}千`).join('、') : ''}${V.plan ? `（${tell(V.plan, h, away(V.many, h))}）` : e && e.end && !V.many.length && h !== V.selHex ? `（移动耗 ${n1(e.c)}${e.stop ? '，进入敌控制区' : ''}）` : ''}`; }
   $('zoom').addEventListener('click', e => { const z = e.target.closest('button')?.dataset.z; if (z) zoomBy(z > 0 ? 1.3 : 1 / 1.3); });
   $('end').addEventListener('click', endTurn);
   addEventListener('keydown', e => {
     if ($('game').hidden || dlg.open || e.ctrlKey || e.metaKey || e.altKey) return; const k = e.key, on = e.target.closest?.('button');
     if ((k === ' ' || k === 'Enter') && on) return;
     const mv = { ArrowLeft: [-90, 0], ArrowRight: [90, 0], ArrowUp: [0, -90], ArrowDown: [0, 90] }[k];
-    if (mv) { V.cam.x += mv[0] / V.cam.z; V.cam.y += mv[1] / V.cam.z; clampCam(); redraw(); } else if (k === '+' || k === '=') zoomBy(1.2); else if (k === '-') zoomBy(1 / 1.2); else if (k === ' ') { if (!busy) nextIdle(); } else if (k === 'Enter') endTurn(); else if (k === 'z' || k === 'Z') doUndo(); else if (k === 's' || k === 'S') tool('sup'); else if (k === 'Escape') { if (!busy) { tab = 'sit'; V.look = -1; choose(null); } } else return;
+    if (mv) { V.cam.x += mv[0] / V.cam.z; V.cam.y += mv[1] / V.cam.z; clampCam(); redraw(); } else if (k === '+' || k === '=') zoomBy(1.2); else if (k === '-') zoomBy(1 / 1.2); else if (k === ' ') { if (!busy) nextIdle(); } else if (k === 'Enter') endTurn(); else if (k === 'z' || k === 'Z') doUndo(); else if (k === 's' || k === 'S') tool('sup'); else if (k === 'm' || k === 'M') tool('multi'); else if (k === 'Escape') { if (!busy) { V.multi = false; tab = 'sit'; V.look = -1; choose(null); } } else return;
     e.preventDefault();
   });
   const ro = new ResizeObserver(() => { if (!$('game').hidden) size(); if (!$('title').hidden) R.poster($('poster')); }); ro.observe($('field')); ro.observe($('title'));
