@@ -3,7 +3,7 @@
   const { GEO: G, ENG: E, AI, RND: R, SCEN } = globalThis;
   const $ = id => document.getElementById(id), esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const store = { get(k) { try { return localStorage.getItem('yicun-' + k); } catch { return null; } }, set(k, v) { try { localStorage.setItem('yicun-' + k, v); return true; } catch { return false; } }, del(k) { try { localStorage.removeItem('yicun-' + k); } catch { } } };
-  const pref = Object.assign({ speed: 'std', sound: true, tip: 0, trace: true }, JSON.parse(store.get('pref') || '{}'));
+  const pref = Object.assign({ speed: 'std', sound: true, tip: 0, trace: true, feed: true }, JSON.parse(store.get('pref') || '{}'));
   const savePref = () => store.set('pref', JSON.stringify(pref));
   const map = $('map'), dlg = $('dlg'), panel = $('panel');
   let S = null, undo = [], lastSave = null, busy = false, skip = false, dirty = true, tab = 'sit';
@@ -149,23 +149,45 @@
     const o = {}; if (S && pref.trace) for (const x of S.bat) if (x.side === 'JP' && x.f && x.t === (foeTurn ? S.turn : S.turn - 1)) { const q = o[x.h] = o[x.h] || { h: x.h, f: [] }; q.f = [...new Set([...q.f, ...x.f])]; q.win = x.win; }
     V.trace = Object.values(o); redraw();
   }
+  /* 日军补兵与新到。补兵记于日军回合末，标注到日军下次行动为止 */
+  const fedNow = () => S.fed?.t === S.turn - 1 && !foeTurn ? S.fed.l : [], newNow = () => S.news?.t === S.turn && !foeTurn ? S.news.l : [];
+  const fedList = () => fedNow().length ? E.fedBySrc(S) : [], sumQ = l => l.reduce((a, x) => a + x.q, 0), came = q => `${q.from ? `自${q.from}调来，` : ''}${E.arrived(S, q)}`;
+  function feed() {
+    V.feed = V.route = null; if (foeTurn || !S) return;
+    const h = tab === 'hex' ? V.look : tab === 'atk' && V.atk ? V.atk.h : -1; if (h >= 0 && E.at(S, h)[0]?.side === 'JP') V.route = E.supplyRoute(S, 'JP', h);
+    if (!pref.feed) return;
+    const at = new Map(), put = (id, k, v) => { const u = E.unit(S, id); if (!u) return; const q = at.get(u.hex) || { q: 0, n: 0 }; q[k] += v; at.set(u.hex, q); };
+    for (const x of fedNow()) put(x.id, 'q', x.q); for (const x of newNow()) put(x.id, 'n', 1);
+    V.feed = { at, src: fedList().map(g => g.src) };
+  }
+  function foeNote(u) { // 某支日军的补给来源、上回合补兵与来历
+    const lv = E.supLevel(E.supplies(S, 'JP')[u.hex]), r = E.supplyRoute(S, 'JP', u.hex), f = fedNow().find(x => x.id === u.id), n = newNow().find(x => x.id === u.id), o = [];
+    if (n) o.push(`<b>本回合${n.from ? '' : '新到，'}${came(n)}</b>`);
+    o.push(!r ? '<span class="up">补给断绝，补不到兵</span>' : `补给来自${E.srcName(S, r[r.length - 1])}${lv ? `，${lvN[lv]}` : '<span class="up">，路程过远，补不到兵</span>'}`);
+    if (f) o.push(`上回合补兵 ${E.num(f.q)}`);
+    return o.join('；');
+  }
   function render() {
-    redraw(); if (!S) return; if (!V.stage) trace(); const cn = force('CN'), jp = force('JP');
+    redraw(); if (!S) return; if (!V.stage) trace(); feed(); const cn = force('CN'), jp = force('JP');
     const inc = E.income(S), eat = E.upkeep(S), L = (n, v, d, low) => `<li class="${low ? 'low' : ''}"><i>${n}</i><b>${v}</b><em>${d}</em></li>`;
     $('date').textContent = E.dateStr(S); const w = E.weather(S); $('wx').textContent = `${w.n}，第 ${S.turn} / ${E.scen(S).turns} 回合`; $('wx').title = w.d;
     $('res').innerHTML = L('兵员', n0(S.res.men) + '千', '每回合 ' + sg(inc.men), S.res.men < 10) + L('粮草', n0(S.res.grain), `收 ${n0(inc.grain)}，耗 ${n0(eat)}`, S.res.grain < eat) + L('军械', n0(S.res.arms), '每回合 ' + sg(inc.arms), S.res.arms < 8) + L('民心', n0(S.will), S.will > 65 ? '高昂' : S.will > 35 ? '尚稳' : '低落', S.will < 30) + L('空军', `${S.air.CN}/${S.airMax.CN}`, '可用架次') + L('车皮', `${S.rail.CN}/${S.railMax.CN}`, '铁路输送') + L('日军', k2(jp.str), `我军 ${k2(cn.str)}`).replace('<li class=""', '<li class="foe"');
     $('end').disabled = busy; const k = busy ? 0 : idle().length; $('end').textContent = S.over ? '查看战果' : k ? `结束回合（${k} 军待命）` : '结束回合';
-    $('tools').innerHTML = [['sit', '态势'], ['units', '部队'], ['multi', '多选'], ['next', '下一待命军'], ['undo', '撤回'], ['sup', '补给图'], ['trace', '敌攻标示'], ['rec', '征募'], ['gov', '军政'], ['log', '战报'], ['auto', '参谋代管'], ['help', '战法'], ['menu', '存档与设置']].map(([a, t]) => `<button data-t="${a}" ${a === 'sup' ? `aria-pressed="${V.sup}"` : a === 'multi' ? `aria-pressed="${V.multi}"` : a === 'trace' ? `aria-pressed="${pref.trace}"` : ''} ${(busy && !['sup', 'trace', 'help'].includes(a)) || (a === 'undo' && !undo.length) ? 'disabled' : ''}>${t}</button>`).join('');
+    $('tools').innerHTML = [['sit', '态势'], ['units', '部队'], ['multi', '多选'], ['next', '下一待命军'], ['undo', '撤回'], ['sup', '补给图'], ['trace', '敌攻标示'], ['feed', '敌援标示'], ['rec', '征募'], ['gov', '军政'], ['log', '战报'], ['auto', '参谋代管'], ['help', '战法'], ['menu', '存档与设置']].map(([a, t]) => `<button data-t="${a}" ${a === 'sup' ? `aria-pressed="${V.sup}"` : a === 'multi' ? `aria-pressed="${V.multi}"` : a === 'trace' || a === 'feed' ? `aria-pressed="${pref[a]}"` : ''} ${(busy && !['sup', 'trace', 'feed', 'help'].includes(a)) || (a === 'undo' && !undo.length) ? 'disabled' : ''}>${t}</button>`).join('');
     $('legend').hidden = !V.sup; map.style.cursor = V.multi ? 'crosshair' : '';
     const u = sel();
     panel.innerHTML = tab === 'atk' && V.atk ? pAttack() : tab === 'res' && V.res ? pResult(V.res) : tab === 'hex' && V.look >= 0 ? pHex(V.look) : V.many.length ? pGroup(group()) : u ? pUnit(u) : pSit();
+  }
+  function foeFlow() { // 态势面板：日军上回合补兵与本回合新到
+    const g = fedList(), n = newNow(); if (!g.length && !n.length) return '';
+    return `<p class="flow">${g.length ? `上回合日军补兵 <b>${E.num(sumQ(g))}</b>，来自${g.map(x => `<button class="lk" data-h="${x.src}">${E.srcName(S, x.src)}</button> ${E.num(x.q)}`).join('、')}。` : ''}${n.length ? `本回合到场：${n.map(x => `<button class="lk" data-h="${x.h}">${x.n}</button>（${came(x)}）`).join('、')}。` : ''}</p>`;
   }
   function pSit() {
     const cn = force('CN'), jp = force('JP'), mx = Math.max(cn.str, jp.str, 1), sc = E.scen(S), s = E.score(S), g = E.grade(S), nx = g ? sc.grades[g - 1] - s.total : 0;
     const tip = pref.tip < 3 && S.turn <= 2 ? `<p class="sub">点选地图上的蓝色兵牌即可下令：点亮格移动，点红框敌军发起会战。按住 Shift 点选或拖框可选中多个军，一起下令。按空格可跳到下一支待命的军。</p>` : '';
     return `<h2>${sc.n}</h2><p class="sub">${sc.goal}</p>${tip}
     <h3>敌我兵力</h3><div class="bars">${bar('我军', cn.str, mx, k2(cn.str), 'c')}${bar('日军', jp.str, mx, k2(jp.str), 'j')}</div>
-    <p class="sub">我军 ${cn.n} 个军，日军 ${jp.n} 个师团、旅团，不含城市守备队。日军人少而火力强，不能只比人数。</p><button data-a="foes">查看日军序列</button>
+    <p class="sub">我军 ${cn.n} 个军，日军 ${jp.n} 个师团、旅团，不含城市守备队。日军人少而火力强，不能只比人数。</p>${foeFlow()}<button data-a="foes">查看日军序列</button>
     <h3>战局</h3><div class="pair"><span>若此刻期满<br><b>${E.GRADES[g]}</b>（${s.total} 分）</span><span>${g ? `距“${E.GRADES[g - 1]}”<br><b>还差 ${nx} 分</b>` : `大捷所需<br><b>${sc.grades[0]} 分</b>`}</span><span>敌累计损失<br><b>${k2(E.loss(S, 'JP'))}</b></span><span>我累计损失<br><b>${k2(E.loss(S, 'CN'))}</b></span></div>
     <h3>必争之地</h3><table class="keys"><tr><th>城市</th><th>分值</th><th>现状</th><th>史实</th></tr>${Object.entries(sc.keys).sort((a, b) => b[1] - a[1]).map(([n, v]) => { const h = sc.hist[n], jp = E.owns(S, n, 'JP'); return `<tr data-h="${G.cityByName[n].hex}"><td>${n}</td><td>${v}</td><td class="${jp ? 'lost' : ''}">${jp ? '日占' : '我军'}</td><td>${h ? `${h[1]}月${h[2]}日失` : '未失'}</td></tr>`; }).join('')}</table>`;
   }
@@ -210,10 +232,11 @@
   function pHex(h) {
     const us = E.at(S, h), c = E.cityOn(S, h), m = E.map(S), t = E.TERR[m.terr[h]], jp = S.own[h] === 1;
     if (t.no) return `<h2>${t.n}</h2><p class="sub">部队不能进入。</p>`;
-    const d = E.supplies(S, 'CN')[h];
+    const d = E.supplies(S, 'CN')[h], from = fedList().find(g => g.src === h);
     return `<h2>${E.place(S, h)}</h2><p class="sub">${ground(h)}。通行耗 ${t.mv}，防御 ×${t.df}${jp ? '' : `，我军补给${lvN[E.supLevel(d)]}`}</p>
     ${c ? `<div class="pair"><span>城市规模 <b>${c.size}</b></span><span>自有守备 <b>${S.gar[h] || 0}</b> 级</span><span>兵员 <b>${c.men}</b></span><span>粮赋 <b>${c.grain}</b></span><span>军械 <b>${c.arms}</b></span><span>战略值 <b>${c.vp}</b></span></div>` : ''}
-    ${us.length ? `<h3 class="${us[0].side === 'JP' ? 'jp' : ''}">${us[0].side === 'JP' ? '日军' : '我军'}</h3>${us.map(u => `<p style="margin:10px 0 0"><b>${u.n}</b> <small>${u.ag}，${u.cmd}，${E.T(u).n}</small></p><div class="bars" style="margin:4px 0">${bar('兵力', u.str, u.max, n1(u.str) + '千')}${bar('士气', u.org, 100, n0(u.org), u.org < 35 ? 'x' : '')}${bar('粮弹', u.sup, 100, n0(u.sup), u.sup < 25 ? 'x' : 'w')}</div>`).join('')}` : ''}
+    ${us.length ? `<h3 class="${us[0].side === 'JP' ? 'jp' : ''}">${us[0].side === 'JP' ? '日军' : '我军'}</h3>${us.map(u => `<p style="margin:10px 0 0"><b>${u.n}</b> <small>${u.ag}，${u.cmd}，${E.T(u).n}</small></p><div class="bars" style="margin:4px 0">${bar('兵力', u.str, u.max, n1(u.str) + '千')}${bar('士气', u.org, 100, n0(u.org), u.org < 35 ? 'x' : '')}${bar('粮弹', u.sup, 100, n0(u.sup), u.sup < 25 ? 'x' : 'w')}</div>${u.side === 'JP' ? `<p class="sub">${foeNote(u)}</p>` : ''}`).join('')}` : ''}
+    ${V.route?.length > 1 ? '<p class="sub">地图上的橙色粗线是它的补给线。切断后日军须绕路，无路可绕就补不到兵。</p>' : ''}${from ? `<h3 class="jp">补兵来源地</h3><p class="sub">上回合由此补兵 ${E.num(from.q)}：${from.l.map(x => `${x.n} ${E.num(x.q)}`).join('、')}</p>` : ''}
     <div class="acts">${c && !jp ? '<button class="wide" data-a="rec">在此编练新军</button>' : ''}<button class="wide" data-a="sit">返回战局态势</button></div>`;
   }
   function pAttack() {
@@ -221,7 +244,7 @@
     const list = `<div class="chips">${a.near.map(i => { const u = E.unit(S, i); return `<button data-p="${i}" aria-pressed="${a.ids.includes(i)}">${u.n}<small>攻${n0(E.unitAtk(u))}，士气${n0(u.org)}</small></button>`; }).join('')}</div>`;
     if (!p) return `<h2>会攻${E.place(S, a.h)}</h2><p class="sub">选择至少一支参战部队。</p>${list}<div class="acts"><button class="wide" data-a="back">取消</button></div>`;
     const sh = p.A / (p.A + p.D) * 100, md = s => p.mods.filter(m => m[0] === s).map(m => `<li><span>${m[1]}</span><b class="${m[2] > 1 ? 'up' : 'dn'}">×${m[2].toFixed(2)}</b></li>`).join('') || '<li>无修正</li>';
-    return `<h2>会攻${E.place(S, a.h)}</h2><p class="sub">守敌：${p.def.map(u => `${u.n}（${n1(u.str)}千，士气${n0(u.org)}，工事${u.dig}）`).join('、')}<br>${ground(a.h)}${p.esc.length ? '' : '，<b class="up">敌已无退路</b>'}</p>
+    return `<h2>会攻${E.place(S, a.h)}</h2><p class="sub">守敌：${p.def.map(u => `${u.n}（${n1(u.str)}千，士气${n0(u.org)}，工事${u.dig}）`).join('、')}<br>${ground(a.h)}${p.esc.length ? '' : '，<b class="up">敌已无退路</b>'}${p.def.filter(u => u.id > 0).map(u => `<br>${p.def.length > 1 ? u.n + '：' : ''}${foeNote(u)}`).join('')}</p>
     <div class="odds"><span style="width:${sh}%">我 ${n0(p.A)}</span><span style="width:${100 - sh}%">敌 ${n0(p.D)}</span></div>
     <div class="pair"><span>得手机会<br><b>${n0(p.pw * 100)}%</b></span><span>战力比<br><b>${p.r.toFixed(2)} : 1</b></span><span>预计我损<br><b>${E.num(p.la)}</b></span><span>预计敌损<br><b>${E.num(p.ld)}</b></span></div>
     <h3>参战部队</h3>${list}
@@ -265,7 +288,7 @@
   }
   function dFoes() {
     const g = {}, f = force('JP'); S.units.filter(u => u.side === 'JP').forEach(u => (g[u.ag] = g[u.ag] || []).push(u)); const sum = l => l.reduce((a, u) => a + u.str, 0);
-    modal(`<h2>日军序列</h2><p class="sub">共 ${f.n} 个师团、旅团，${k2(f.str)}人。点选可定位。</p>${Object.entries(g).sort((a, b) => sum(b[1]) - sum(a[1])).map(([n, us]) => `<h3>${n}　${k2(sum(us))}</h3><ul class="list">${us.sort((a, b) => b.str - a.str).map(u => `<li data-h="${u.hex}"><span><b>${u.n}</b><br><small>${E.place(S, u.hex)}，${E.T(u).n}</small></span><small>${n1(u.str)}/${u.max}千</small></li>`).join('')}</ul>`).join('')}`);
+    modal(`<h2>日军序列</h2><p class="sub">共 ${f.n} 个师团、旅团，${k2(f.str)}人。点选可定位，并显示它的补给线。</p>${foeFlow()}${Object.entries(g).sort((a, b) => sum(b[1]) - sum(a[1])).map(([n, us]) => `<h3>${n}　${k2(sum(us))}</h3><ul class="list">${us.sort((a, b) => b.str - a.str).map(u => `<li data-h="${u.hex}" data-foe="1"><span><b>${u.n}</b><br><small>${E.place(S, u.hex)}，${E.T(u).n}<br>${foeNote(u)}</small></span><small>${n1(u.str)}/${u.max}千</small></li>`).join('')}</ul>`).join('')}`);
   }
   let rc = { type: 'inf', hex: -1 };
   function dRecruit(h) {
@@ -291,11 +314,12 @@
   function dLog() { modal(`<h2>战报</h2><ul class="list">${S.log.slice().reverse().slice(0, 90).map(l => `<li class="${l.k}" ${l.h >= 0 ? `data-h="${l.h}"` : ''}><span>${esc(l.x)}</span><small>${E.dateStr(S, l.t).replace(/^\d+年/, '')}</small></li>`).join('') || '<li>尚无战报</li>'}</ul>`); }
   function dHelp() {
     const m = [['平原', '1', '×1.0', '日军重装备最能发挥'], ['水网稻田', '1.5', '×1.2', '战车战力减损'], ['丘陵', '2', '×1.35', ''], ['山地', '3', '×1.7', '战车战力减损，空袭减半'], ['黄泛区', '3', '×1.35', '决堤后形成']];
-    return modal(`<h2>战法</h2><p>每回合半个月，每格约五十公里。蓝牌为我军（青色为敌后军），褐牌为日军，红线为战线，斜纹为日占区。兵牌右上数字是兵力（千人），底部横条是士气。</p>
+    return modal(`<h2>战法</h2><p>每回合半个月，每格约五十公里。蓝牌为我军（青色为敌后军，金框为精锐军），褐牌为日军，红线为战线，斜纹为日占区。兵牌右上数字是兵力（千人），底部横条是士气。</p>
     <h3>一个回合</h3><p>先看态势与补给，再移动、筑工事、补充或会战，最后结束回合，由日军行动。日军兵力少而精，正面硬拼往往吃亏；让它深入，断它的铁路，再合围孤军。</p>
     <h3>移动与控制区</h3><p>进入敌军相邻格即须停下。沿己方铁路行军极快；"铁路输送"可作战略调动，但每回合车皮有限。每格至多驻三个军。右键可直接把选中的军移入友军所在格。</p>
     <h3>多选部队</h3><p>按住 Shift（或 Ctrl）点选兵牌，可逐个加入或移出；按住 Shift 拖动可框选。也可打开"多选"直接点选、拖框，触屏用此法点选；在"部队"里可全选一个集团军。选中多个军后，点亮格一起移动，先到满三个军，其余停在附近，悬停可预览；深色格各军都够得着，浅色格只有部分够得着。点敌军即以编组会攻；右侧可统一构筑工事、补充兵员、铁路输送、设守备方针。每道命令算一步，可一次撤回。</p>
     <h3>看清日军动向</h3><p>日军进攻时，目标格亮红，红箭头指出来路。回合结束后，红色虚线格与箭头留在图上，圆标"破"表示敌军得手，"守"表示守住，直到日军下一次行动；可用"敌攻标示"开关。双方总兵力见顶栏与"态势"。</p>
+    <h3>日军的增援与补兵</h3><p>日军有两种来路：按史实日程到场的师团，以及每回合发给缺员部队的兵员。兵牌上沿的红签"新到"是本回合到场的部队，棕签（如 +1.8）是上回合补进的兵力，单位千人；圆标"源"是这批兵员的来源地。点日军兵牌可看它的补给线（橙色粗线），切断到无路可绕，它就补不到兵。可用"敌援标示"开关。</p>
     <h3>会战</h3><p>点选敌军后，相邻各军可一起会攻。从多个方向夹击、同一集团军协同、炮火与空中支援都能加成；渡河进攻、番号混杂会减损。敌军无路可退时损失倍增，乃至全歼。</p>
     <h3>河川与地形</h3><p>渡中小河流进攻 ×0.85，渡长江、黄河 ×0.6，且大江隔断控制区。严冬时北方河流封冻，天险不存。</p>
     <div class="scroll"><table><tr><th>地形</th><th>通行</th><th>防御</th><th>备注</th></tr>${m.map(r => `<tr>${r.map(x => `<td>${x}</td>`).join('')}</tr>`).join('')}</table></div>
@@ -317,7 +341,7 @@
     if ('x' in D) close(); else if (D.v !== undefined) close(+D.v);
     else if (D.ag) { close(); select(S.units.filter(u => u.side === 'CN' && u.ag === D.ag).map(u => u.id), true); }
     else if (D.go) { const id = +D.go; close(); choose(E.unit(S, id), true); }
-    else if (D.h) { close(); pan(+D.h, 260, true); V.fx.push({ k: 'mark', h: +D.h, t0: performance.now(), dur: 2600 }); redraw(); }
+    else if (D.h) { close(); if (D.foe) { choose(null); look(+D.h); } pan(+D.h, 260, true); V.fx.push({ k: 'mark', h: +D.h, t0: performance.now(), dur: 2600 }); redraw(); }
     else if (D.r) { rc.type = D.r; dRecruit(-1); } else if (D.c) { rc.hex = +D.c; dRecruit(-1); }
     else if (D.d !== undefined) { pushUndo(); const d = S.dead.filter(d => d.side === 'CN' && E.REC[d.type])[+D.d]; if (!E.recruit(S, rc.type, rc.hex, d)) undo.pop(); persist(); render(); dRecruit(-1); }
     else if (D.pd) { S.pol.draft = +D.pd; persist(); render(); dGov(); } else if (D.pt) { S.pol.tax = +D.pt; persist(); render(); dGov(); }
@@ -329,7 +353,7 @@
   });
   $('tools').addEventListener('click', e => { const t = e.target.closest('button')?.dataset.t; if (t) tool(t); });
   function tool(t) {
-    if (t === 'sup') { V.sup = !V.sup; render(); return; } if (t === 'trace') { pref.trace = !pref.trace; savePref(); render(); return; } if (t === 'help') { dHelp(); return; } if (busy) return;
+    if (t === 'sup') { V.sup = !V.sup; render(); return; } if (t === 'trace' || t === 'feed') { pref[t] = !pref[t]; savePref(); render(); return; } if (t === 'help') { dHelp(); return; } if (busy) return;
     if (t === 'sit') { tab = 'sit'; V.look = -1; choose(null); } else if (t === 'units') dUnits(); else if (t === 'multi') { V.multi = !V.multi; render(); toast(V.multi ? '多选已开：点兵牌加入或移出，鼠标拖动可框选' : '多选已关，已选的军保留'); } else if (t === 'next') nextIdle(); else if (t === 'undo') doUndo(); else if (t === 'rec') dRecruit(-1); else if (t === 'gov') dGov(); else if (t === 'log') dLog(); else if (t === 'menu') dMenu(); else if (t === 'auto') delegate();
   }
   async function delegate() {
@@ -373,7 +397,7 @@
     openTurn();
   }
   async function openTurn() {
-    const { evs, got } = E.beginTurn(S); S.q = evs.map(e => e.id); S.got = got.filter(u => u.side === 'CN').map(u => [u.n, u.cmd, u.hex]); S.gotJ = got.filter(u => u.side === 'JP').map(u => [u.n, u.hex]);
+    const { evs, got } = E.beginTurn(S); S.q = evs.map(e => e.id); S.got = got.filter(u => u.side === 'CN').map(u => [u.n, u.cmd, u.hex]);
     persist(); busy = false; V.S = S; render(); await briefing();
   }
   function tally() { // 简报里的敌我兵力增减表
@@ -382,6 +406,14 @@
     return `<h3>敌我兵力增减</h3><div class="scroll"><table class="tally"><tr><th rowspan="2"></th><th colspan="2">上回合</th><th colspan="2">累计</th></tr><tr><th>我军</th><th>日军</th><th>我军</th><th>日军</th></tr>${row('损失', 'loss')}${row('补充兵员', 'fill')}${row('新到部队', 'join')}</table></div>
       <p class="sub">现有兵力：我军 ${k2(force('CN').str)}，日军 ${k2(force('JP').str)}。损失含断粮减员、溃散和城市守备队；日军内部调动不算新到。${S.flow.from > 1 ? `此局为旧存档，累计补充与新到从第 ${S.flow.from} 回合记起。` : ''}</p>`;
   }
+  function foeNews() { // 简报：新到与调动分开列
+    const n = newNow(), f = l => l.map(x => `${x.n}（${came(x)}）`).join('、'), a = n.filter(x => !x.from), b = n.filter(x => x.from);
+    return `${a.length ? `<p><b>日军新到：</b>${f(a)}</p>` : ''}${b.length ? `<p><b>日军调动：</b>${f(b)}</p>` : ''}`;
+  }
+  function foeFed() { // 简报：日军补兵按来源地列出
+    const g = fedList(); if (!g.length) return '';
+    return `<h3>日军补兵来源</h3><ul class="list">${g.map(x => `<li data-h="${x.src}"><span>${E.srcName(S, x.src)}<br><small>${x.l.slice().sort((a, b) => b.q - a.q).map(y => `${y.n} ${E.num(y.q)}`).join('、')}</small></span><small>${E.num(x.q)}</small></li>`).join('')}</ul>`;
+  }
   async function briefing() { // 可在读档后重放
     const t = S.turn - 1, b = S.bat.filter(x => x.t === t);
     if (t > 0 && S.briefed !== S.turn) {
@@ -389,8 +421,8 @@
       const last = {}; ev.forEach(([n, s]) => last[n] = s); const lost = Object.keys(last).filter(n => last[n] === 'JP'), won = Object.keys(last).filter(n => last[n] === 'CN');
       S.briefed = S.turn; S.cityEv = []; const w = E.weather(S);
       await modal(`<h2 class="d">${E.dateStr(S)}</h2><p>${w.n}：${w.d}。</p>${lost.length ? `<p class="lost"><b>失守：</b>${lost.join('、')}</p>` : ''}${won.length ? `<p class="up"><b>克复：</b>${won.join('、')}</p>` : ''}${S.hungry ? '<p class="lost">粮秣不济，各军减额发放。请加征粮赋或缩减编制。</p>' : ''}
-      ${S.got?.length ? `<p><b>增援到达：</b>${S.got.map(g => `${g[0]}（${E.place(S, g[2])}）`).join('、')}</p>` : ''}${S.gotJ?.length ? `<p><b>发现敌新番号：</b>${S.gotJ.map(g => `${g[0]}（${E.place(S, g[1])}）`).join('、')}</p>` : ''}
-      ${tally()}<h3>上回合会战</h3>${li ? `<ul class="list">${li}</ul>` : '<p>前线无大战。</p>'}<div class="row"><button class="go" data-x>进入战局</button></div>`); persist();
+      ${S.got?.length ? `<p><b>增援到达：</b>${S.got.map(g => `${g[0]}（${E.place(S, g[2])}）`).join('、')}</p>` : ''}${foeNews()}
+      ${tally()}${foeFed()}<h3>上回合会战</h3>${li ? `<ul class="list">${li}</ul>` : '<p>前线无大战。</p>'}<div class="row"><button class="go" data-x>进入战局</button></div>`); persist();
     }
     while (S.q?.length) {
       const e = E.scen(S).events.find(x => x.id === S.q[0]), body = e.x.split('\n\n').map(p => `<p>${p}</p>`).join('');

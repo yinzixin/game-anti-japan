@@ -4,7 +4,7 @@
   const G = root.GEO, E = root.ENG, U = 1.2, PAD = 90, { nb, cities } = G;
   const X = i => G.cx(i) * U, Y = i => G.cy(i) * U, HR = G.R * U;
   const WW = (G.W - 0.5) * G.D * U, WH = (G.H - 1) * G.ROW * U;
-  const C = { sea: '#7d9ea3', sea2: '#6b8e95', plain: '#dcd8ae', paddy: '#c2d0a4', hill: '#cfc08d', mount: '#b59d6e', desert: '#e6d9ae', flood: '#b8a06a', lake: '#7d9ea3', out: '#a9a28c', ink: '#1a1612', river: '#4d7f8c', cn: '#1d3f73', cn2: '#2f6470', jp: '#8a5a1c', red: '#c3201c', white: '#fbfaf6' };
+  const C = { sea: '#7d9ea3', sea2: '#6b8e95', plain: '#dcd8ae', paddy: '#c2d0a4', hill: '#cfc08d', mount: '#b59d6e', desert: '#e6d9ae', flood: '#b8a06a', lake: '#7d9ea3', out: '#a9a28c', ink: '#1a1612', river: '#4d7f8c', cn: '#1d3f73', cn2: '#2f6470', jp: '#8a5a1c', red: '#c3201c', white: '#fbfaf6', gold: '#ffcf3a', src: '#7a4300', line: '#ff8a1f' };
   const DISP = '"ZCOOL QingKe HuangYou","Noto Sans SC","Microsoft YaHei",sans-serif', BODY = '"Noto Sans SC","Microsoft YaHei",sans-serif';
   const hash = (i, k) => { let h = (i * 374761393 + k * 668265263) | 0; h = Math.imul(h ^ h >>> 13, 1274126177); return ((h ^ h >>> 16) >>> 0) / 4294967296; };
   const corner = (i, k, f = 1) => { const a = Math.PI / 180 * (60 * k - 30); return [X(i) + HR * f * Math.cos(a), Y(i) + HR * f * Math.sin(a)]; };
@@ -113,14 +113,14 @@
   function rr(c, x, y, w, h, r) { c.beginPath(); c.moveTo(x + r, y); c.arcTo(x + w, y, x + w, y + h, r); c.arcTo(x + w, y + h, x, y + h, r); c.arcTo(x, y + h, x, y, r); c.arcTo(x, y, x + w, y, r); c.closePath(); }
   const CW = 40, CH = 38;
   function counter(c, u, x, y, o) {
-    const jp = u.side === 'JP', dim = !jp && o.phase && (u.acted || u.busy || (u.mp <= 0 && u.moved)), col = jp ? C.jp : u.type === 'gue' ? C.cn2 : C.cn;
+    const jp = u.side === 'JP', elite = u.type === 'elite', dim = !jp && o.phase && (u.acted || u.busy || (u.mp <= 0 && u.moved)), col = jp ? C.jp : u.type === 'gue' ? C.cn2 : C.cn;
     c.save(); c.translate(x - CW / 2, y - CH / 2);
     c.fillStyle = 'rgba(20,14,8,.45)'; rr(c, 2, 2.5, CW, CH, 4); c.fill();
     c.fillStyle = col; rr(c, 0, 0, CW, CH, 4); c.fill();
     c.fillStyle = 'rgba(255,255,255,.13)'; c.fillRect(2, 2, CW - 4, 16);
     c.strokeStyle = o.sel ? '#fff' : jp ? '#3b2408' : '#0c1c36'; c.lineWidth = o.sel ? 2.6 : 1.3; rr(c, 0, 0, CW, CH, 4); c.stroke();
     if (o.sel) { c.strokeStyle = C.red; c.lineWidth = 2; rr(c, -2.6, -2.6, CW + 5.2, CH + 5.2, 6); c.stroke(); }
-    if (o.lod) { c.save(); c.translate(3, 2); c.scale(0.72, 0.72); c.fillStyle = C.white; c.fill(icon(u)); c.restore(); }
+    if (o.lod) { c.save(); c.translate(3, 2); c.scale(0.72, 0.72); c.fillStyle = elite ? C.gold : C.white; c.fill(icon(u)); c.restore(); }
     c.fillStyle = C.white; c.textAlign = 'right'; c.textBaseline = 'middle'; c.font = `700 ${o.lod ? 12.5 : 17}px ${BODY}`;
     if (o.lod) { c.fillText(Math.round(u.str), CW - 3, 11); c.textAlign = 'center'; c.font = `700 13.5px ${BODY}`; c.fillText(short(u), CW / 2, 25.5); }
     else { c.textAlign = 'center'; c.fillText(short(u).replace(/[军师]$/, ''), CW / 2, 17); }
@@ -130,6 +130,7 @@
       if (u.sup < 30) { c.fillStyle = '#f0523c'; c.beginPath(); c.arc(CW - 1, 1, 5.5, 0, 7); c.fill(); c.fillStyle = '#fff'; c.font = `700 8px ${BODY}`; c.textAlign = 'center'; c.fillText('粮', CW - 1, 1.4); }
     }
     if (dim) { c.fillStyle = 'rgba(28,24,20,.5)'; rr(c, 0, 0, CW, CH, 4); c.fill(); }
+    if (elite) { c.strokeStyle = C.gold; c.globalAlpha = dim ? 0.7 : 1; c.lineWidth = o.lod ? 2.4 : 4; rr(c, 1.7, 1.7, CW - 3.4, CH - 3.4, 3); c.stroke(); c.globalAlpha = 1; } // 精锐军：金框金徽，行动后仍可辨认
     if (u.busy) { c.fillStyle = '#fff'; c.font = `700 12px ${BODY}`; c.textAlign = 'center'; c.fillText('整训', CW / 2, 11); }
     c.restore();
   }
@@ -173,6 +174,10 @@
     if (V.hover >= 0 && !E.TERR[m.terr[V.hover]].no) { c.strokeStyle = 'rgba(20,16,12,.8)'; c.lineWidth = 2; c.stroke(hexPath(new Path2D(), V.hover, 0.98)); }
     if (V.atk) { const p = hexPath(new Path2D(), V.atk.h, 1); c.fillStyle = 'rgba(195,32,28,.35)'; c.fill(p); for (const f of new Set(V.atk.ids.map(id => E.unit(S, id)?.hex).filter(x => x >= 0))) arrow(c, f, V.atk.h, C.cn, 1); }
     if (st) { c.fillStyle = st.side === 'JP' ? 'rgba(195,32,28,.42)' : 'rgba(29,63,115,.38)'; c.fill(hexPath(new Path2D(), st.h, 1)); }
+    if (V.route?.length > 1 && !st) { // 所看日军的补给线，由源头通到该部
+      const p = new Path2D(); V.route.forEach((i, k) => k ? p.lineTo(X(i), Y(i)) : p.moveTo(X(i), Y(i)));
+      c.strokeStyle = C.ink; c.lineWidth = 11 * lw; c.stroke(p); c.strokeStyle = C.line; c.lineWidth = 7.5 * lw; c.stroke(p); // 粗实线，与黑白相间的铁路区分
+    }
     // 城市
     const keys = E.scen(S).keys, big = z > 0.62;
     for (const t of cities) {
@@ -202,6 +207,12 @@
       const near = p => Math.max(...t.f.map(f => { const dx = X(f) - X(t.h), dy = Y(f) - Y(t.h); return (dx * p[0] + dy * p[1]) / Math.hypot(dx, dy); }));
       const p = [[25, -19], [25, 13], [-25, 13]].sort((a, b) => near(a) - near(b))[0]; badge(c, t.win ? '破' : '守', X(t.h) + p[0], Y(t.h) + p[1], t.win ? C.red : C.cn);
     }
+    if (V.feed && !st && z > 0.4) { // 日军上回合补兵与本回合新到：兵牌上沿的标签；补兵的来源地标“源”
+      const g = Math.max(1, 0.7 / z);
+      for (const [i, q] of V.feed.at) if (vis(i)) pill(c, [q.n && '新到', q.q && '+' + q.q.toFixed(1)].filter(Boolean).join(' '), X(i), Y(i) - 25 - (cntAt(i) - 1) * 3, g, q.n ? C.red : C.src);
+      for (const i of V.feed.src) if (vis(i)) badge(c, '源', X(i) - 27, Y(i) + 12, C.src, g);
+    }
+    if (V.route?.length && !st) { const i = V.route[V.route.length - 1]; if (!V.feed?.src.includes(i) || z <= 0.4) badge(c, '源', X(i) - 27, Y(i) + 12, C.src, lw); }
     if (V.plan) { // 编组行军预览：虚线指向各军落脚格，圆标为到达数
       const to = new Map(), p = new Path2D(); for (const q of V.plan) { to.set(q.to, (to.get(q.to) || 0) + 1); p.moveTo(X(q.u.hex), Y(q.u.hex)); p.lineTo(X(q.to), Y(q.to)); }
       c.strokeStyle = C.white; c.lineWidth = 6 * lw; c.stroke(p); c.strokeStyle = C.cn; c.lineWidth = 3 * lw; c.setLineDash([9 * lw, 7 * lw]); c.stroke(p); c.setLineDash([]);
@@ -229,7 +240,8 @@
   function burst(c, x, y, s, k) { c.beginPath(); for (let i = 0; i < 16; i++) { const r = i % 2 ? s * 0.45 : s * (0.8 + hash(k, i) * 0.4), a = i / 16 * 6.283; c.lineTo(x + r * Math.cos(a), y + r * Math.sin(a)); } c.closePath(); c.fillStyle = '#fff'; c.fill(); c.strokeStyle = C.ink; c.lineWidth = 1.6; c.stroke(); c.beginPath(); c.arc(x, y, s * 0.3, 0, 7); c.fillStyle = C.red; c.fill(); }
   function wall(c, x, y) { c.fillStyle = C.white; c.strokeStyle = C.ink; c.lineWidth = 1.4; c.beginPath(); c.moveTo(x - 15, y + 5); c.lineTo(x - 15, y - 4); for (let k = 0; k < 5; k++) { const a = x - 15 + k * 6; c.lineTo(a, y - 4); c.lineTo(a + 3, y - 4); c.lineTo(a + 3, y - 1); c.lineTo(a + 6, y - 1); } c.lineTo(x + 15, y + 5); c.closePath(); c.fill(); c.stroke(); }
   function label(c, t, x, y, s, col, lw) { c.font = `700 ${s}px ${BODY}`; c.textAlign = 'center'; c.textBaseline = 'middle'; c.strokeStyle = 'rgba(250,247,232,.92)'; c.lineWidth = lw || 4; c.strokeText(t, x, y); c.fillStyle = col; c.fillText(t, x, y); }
-  function badge(c, t, x, y, col) { c.beginPath(); c.arc(x, y, 10, 0, 7); c.fillStyle = col; c.fill(); c.strokeStyle = C.white; c.lineWidth = 1.8; c.stroke(); c.fillStyle = '#fff'; c.font = `700 12.5px ${BODY}`; c.textAlign = 'center'; c.textBaseline = 'middle'; c.fillText(t, x, y + 0.5); }
+  function badge(c, t, x, y, col, g = 1) { c.beginPath(); c.arc(x, y, 10 * g, 0, 7); c.fillStyle = col; c.fill(); c.strokeStyle = C.white; c.lineWidth = 1.8; c.stroke(); c.fillStyle = '#fff'; c.font = `700 ${12.5 * g}px ${BODY}`; c.textAlign = 'center'; c.textBaseline = 'middle'; c.fillText(t, x, y + 0.5); }
+  function pill(c, t, x, y, g, col) { c.font = `700 ${11 * g}px ${BODY}`; c.textAlign = 'center'; c.textBaseline = 'middle'; const w = c.measureText(t).width + 9 * g, h = 14 * g; rr(c, x - w / 2, y - h / 2, w, h, 3 * g); c.fillStyle = col; c.fill(); c.strokeStyle = C.white; c.lineWidth = 1.4 * g; c.stroke(); c.fillStyle = '#fff'; c.fillText(t, x, y + 0.5); }
   function arrow(c, a, b, col, k, g = 1, s0 = 0.2) { // 箭尖止于目标兵牌边缘，不遮兵力数字
     const x0 = X(a), y0 = Y(a), dx = X(b) - x0, dy = Y(b) - y0, n = Math.hypot(dx, dy), ux = dx / n, uy = dy / n, s = s0 * n, e = s + (0.62 * n - s) * k, w = 6 * g; c.beginPath(); const P = (l, o) => [x0 + ux * l - uy * o, y0 + uy * l + ux * o]; [P(s, w * 0.6), P(e - 9 * g, w), P(e - 11 * g, w * 2.1), P(e + 5, 0), P(e - 11 * g, -w * 2.1), P(e - 9 * g, -w), P(s, -w * 0.6)].forEach((q, i) => i ? c.lineTo(q[0], q[1]) : c.moveTo(q[0], q[1])); c.closePath(); c.fillStyle = col; c.strokeStyle = C.white; c.lineWidth = 2; c.stroke(); c.fill(); }
 

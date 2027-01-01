@@ -211,7 +211,7 @@
     const src = side === 'CN' ? cities.filter(c => (c.rear || (sc.cnSrc || []).includes(c.n)) && S.own[c.hex] === 0).map(c => c.hex)
       : sc.jpSrc.filter(n => owns(S, n, 'JP')).map(n => cityByName[n].hex).concat(S.beach.filter(h => S.own[h] === 1), cities.filter(c => c.port && S.own[c.hex] === 1).map(c => c.hex)); // 日军握有制海权，港口皆可卸载
     const run = starts => {
-      const dd = new Float64Array(N).fill(1e9), h = new Heap();
+      const dd = new Float64Array(N).fill(1e9), pre = new Int16Array(N).fill(-1), h = new Heap();
       for (const [x, s] of starts) if (s < dd[x]) { dd[x] = s; h.push(s, x); }
       while (h.size) {
         const [c, a] = h.pop();
@@ -227,15 +227,27 @@
           else if (m.cj[a] && m.cj[j]) k = 0.5;
           else if (l) k = Math.min(k, 0.8);
           if (m.riv[a * 6 + d] === 2 && l !== 2 && !v.frozen) k += 0.4;
-          if (c + k < dd[j]) { dd[j] = c + k; h.push(c + k, j); }
+          if (c + k < dd[j]) { dd[j] = c + k; pre[j] = a; h.push(c + k, j); }
         }
       }
-      return dd;
+      return [dd, pre];
     };
-    const raw = run(src.map(h => [h, 0])), dep = src.map(h => [h, 0]);
+    const [raw, far] = run(src.map(h => [h, 0])), dep = src.map(h => [h, 0]);
     for (const c of cities) if (S.own[c.hex] === me && raw[c.hex] < 1e8 && !enemyAt(S, c.hex, side)) dep.push([c.hex, side === 'CN' ? (c.size > 1 ? 0 : 2) : Math.min(5, raw[c.hex] * 0.14) + (c.size > 1 ? 0 : 1.5)]);
-    return run(dep);
+    const [dd, near] = run(dep);
+    trails.set(dd, [near, far]);
+    return dd;
   }
+  /* 补给来路：从 h 沿补给线回溯到源头，返回途经各格（首格为 h，末格为源头）；断粮返回 null。
+     先走到最近的兵站城市，再由兵站走到源头 */
+  const trails = new WeakMap();
+  function supplyRoute(S, side, h, dd = supplies(S, side)) {
+    if (!(dd[h] < 1e8)) return null;
+    const out = [h];
+    for (const pre of trails.get(dd)) for (let j = pre[out[out.length - 1]]; j >= 0; j = pre[j]) out.push(j);
+    return out;
+  }
+  const srcName = (S, h) => place(S, h) + (cityOn(S, h) ? '' : '登陆场');
   function supplies(S, side) { // 缓存
     const v = view(S); v.sup = v.sup || {};
     return v.sup[side] || (v.sup[side] = supplyMap(S, side));
@@ -523,11 +535,18 @@
   }
   function jpRefill(S, sup) {
     S.jpMen += scen(S).jpRepl * DIFF[S.diff].jp;
+    const fed = []; // 本回合补兵的去向与来源，供界面标注
     for (const u of S.units.filter(u => u.side === 'JP').sort((a, b) => a.str / a.max - b.str / b.max)) {
       const lv = supLevel(sup[u.hex]); if (!lv || S.jpMen <= 0) continue;
       const q = Math.min(u.max - u.str, u.max * (u.fought ? 0.07 : 0.16) * (lv / 2), S.jpMen);
-      if (q > 0.1) { u.str += q; S.jpMen -= q; S.flow.JP.fill += q; }
+      if (q > 0.1) { u.str += q; S.jpMen -= q; S.flow.JP.fill += q; fed.push({ id: u.id, n: u.n, q, src: supplyRoute(S, 'JP', u.hex, sup).pop() }); }
     }
+    S.fed = { t: S.turn, l: fed };
+    if (fed.length) log(S, '', `日军补充兵员${num(fed.reduce((a, x) => a + x.q, 0))}：${fedBySrc(S).map(g => `${srcName(S, g.src)}${num(g.q)}`).join('、')}`, fedBySrc(S)[0].src);
+  }
+  function fedBySrc(S) { // 上次补兵按来源归并，多者在前
+    const g = new Map(); for (const x of S.fed?.l || []) { if (!g.has(x.src)) g.set(x.src, { src: x.src, q: 0, l: [] }); const e = g.get(x.src); e.q += x.q; e.l.push(x); }
+    return [...g.values()].sort((a, b) => b.q - a.q);
   }
   function sweep(S) { // 孤立的空格随四邻易手；城防队恢复；铁路修复
     const m = map(S), ch = [];
@@ -560,7 +579,7 @@
       for (const n of ['开封', '郑州', '商丘', '许昌']) S.broken[cityByName[n].hex] = 6;
     }
     if (fx.inland) S.aid += fx.inland;
-    if (fx.pull) for (const n of fx.pull) { const u = S.units.find(u => u.n === n); if (u) { S.units = S.units.filter(x => x !== u); S.flow[u.side].fill += Math.min(u.max, u.str + 6) - u.str; S.pend.push(Object.assign(u, { xfer: 1, hex: -1, t: S.turn + 1, at: fx.to, land: 1, front: fx.front || u.front, ag: fx.ag || u.ag, str: Math.min(u.max, u.str + 6), org: 90, sup: 90 })); } touch(S); }
+    if (fx.pull) for (const n of fx.pull) { const u = S.units.find(u => u.n === n); if (u) { S.units = S.units.filter(x => x !== u); S.flow[u.side].fill += Math.min(u.max, u.str + 6) - u.str; S.pend.push(Object.assign(u, { xfer: 1, from: place(S, u.hex), hex: -1, t: S.turn + 1, at: fx.to, land: 1, front: fx.front || u.front, ag: fx.ag || u.ag, str: Math.min(u.max, u.str + 6), org: 90, sup: 90 })); } touch(S); }
     if (fx.nochan) { /* 仅叙事 */ }
   }
   function mk(S, a, side) { // 数组定义 → 单位
@@ -579,16 +598,20 @@
     }
     return best;
   }
+  const arrived = (S, q) => q.land ? `在${place(S, q.h)}登陆` : `到达${place(S, q.h)}`;
   function arrive(S) {
-    const got = [];
+    const got = [], news = []; // news：本回合到场的日军，from 为调来之地，空为新到
     for (const u of S.pend.filter(u => u.t <= S.turn)) {
       const h = spot(S, u);
       if (h < 0) { u.t = S.turn + 1; continue; }
-      S.pend = S.pend.filter(x => x !== u); u.hex = h; S.units.push(u); if (u.xfer) delete u.xfer; else S.flow[u.side].join += u.str; // 内部调动不算新到
+      S.pend = S.pend.filter(x => x !== u); u.hex = h; S.units.push(u);
+      if (u.side === 'JP') { const q = { id: u.id, n: u.n, h, str: u.str, land: u.land, from: u.xfer ? u.from || '他处' : '' }; news.push(q); log(S, 'bad', `日军${q.from ? '' : '新到'}${u.n}${q.from ? `自${q.from}调来` : ''}，${arrived(S, q)}`, h); }
+      if (u.xfer) { delete u.xfer; delete u.from; } else S.flow[u.side].join += u.str; // 内部调动不算新到
       if (u.land) { S.own[h] = 1; if (!S.beach.includes(h)) S.beach.push(h); }
       else if (S.own[h] !== sideNo(u.side)) S.own[h] = sideNo(u.side);
       touch(S); got.push(u);
     }
+    S.news = { t: S.turn, l: news };
     for (const q of S.train.filter(q => q.t <= S.turn)) {
       const u = mk(S, [q.n, q.ag, q.cmd, q.type, q.str, null], 'CN'); u.tr = q.tr; u.exp = 0; u.org = 65; u.hex = q.hex;
       if (S.own[q.hex] !== 0 || at(S, q.hex).length >= STACK) { u.at = '重庆'; u.hex = spot(S, u); if (u.hex < 0) { q.t++; continue; } }
@@ -681,6 +704,6 @@
   };
 
   root.ENG = { STACK, FULL, LIMIT, TERR, TYPES, TRAITS, STANCE, REC, REFIT, DRAFT, TAX, DIFF, GRADES, Heap, rnd, map, scen, date, dateStr, weather, view, touch, at, enemyAt, cityOn, owns, sideNo, foe, unit, T, maxMp, stepCost, blocked, reach, move, gather, railReach, railMove,
-    supplies, supLevel, unitAtk, unitDef, defenders, plan, battle, artyCost, canAct, canDig, dig, reinfNeed, reinfPlan, reinforce, canRefit, refit, sabotage, recruitAt, recruit, income, upkeep, endSide, endTurn, beginTurn, applyFx, vps, score, grade, outcome, loss, totals, newGame, save, load, place, num, log, naval, garMax, clamp, r1 };
+    supplies, supLevel, supplyRoute, srcName, fedBySrc, arrived, unitAtk, unitDef, defenders, plan, battle, artyCost, canAct, canDig, dig, reinfNeed, reinfPlan, reinforce, canRefit, refit, sabotage, recruitAt, recruit, income, upkeep, endSide, endTurn, beginTurn, applyFx, vps, score, grade, outcome, loss, totals, newGame, save, load, place, num, log, naval, garMax, clamp, r1 };
   if (typeof module !== 'undefined') module.exports = root.ENG;
 })(typeof globalThis !== 'undefined' ? globalThis : this);
