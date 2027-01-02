@@ -5,26 +5,36 @@
   const { nb, dist, cities } = G, { TERR, STACK, clamp } = E;
 
   /* 到目标格的行军代价场（忽略敌军，但敌占格加价） */
+  function trek(m) { // 每条格边的行军代价，不通者为 0，随地图缓存
+    if (m.trek) return m.trek; const t = new Float64Array(G.N * 6);
+    for (let a = 0; a < G.N; a++) for (let d = 0; d < 6; d++) {
+      const e = a * 6 + d, j = nb(a, d); if (j < 0 || TERR[m.terr[j]].no) continue;
+      const link = m.link[e], rv = m.riv[e]; t[e] = (link ? 1 : Math.min(3, TERR[m.terr[a]].mv) || 1) + (rv ? rv === 2 ? (link ? 1 : 2.5) : (link ? 0 : 0.7) : 0);
+    }
+    return m.trek = t;
+  }
+  const fields = new WeakMap(); // 代价场只随地图与敌军位置变化，己方调动后仍可沿用
   function field(S, side, goal) {
-    const v = E.view(S); v.fld = v.fld || {};
-    const key = side + goal; if (v.fld[key]) return v.fld[key];
-    const m = E.map(S), dd = new Float64Array(G.N).fill(1e9), h = new E.Heap();
+    const v = E.view(S), m = E.map(S), them = side === 'CN' ? 2 : 1;
+    if (!v.sig) v.sig = {}; const sig = v.sig[side] || (v.sig[side] = [...v.at].filter(([h]) => v.occ[h] === them).map(([h]) => h).sort((a, b) => a - b).join());
+    let box = fields.get(S); if (!box) fields.set(S, box = {});
+    let q = box[side]; if (!q || q.sig !== sig || q.m !== m) q = box[side] = { sig, m, f: new Map() };
+    if (q.f.has(goal)) return q.f.get(goal);
+    const dd = new Float64Array(G.N).fill(1e9), h = new E.Heap(), t = trek(m);
     dd[goal] = 0; h.push(0, goal);
     while (h.size) {
-      const [c, a] = h.pop(); if (c > dd[a]) continue;
-      for (let d = 0; d < 6; d++) {
-        const j = nb(a, d); if (j < 0 || TERR[m.terr[j]].no) continue;
-        const link = m.link[a * 6 + d]; let k = link ? 1 : Math.min(3, TERR[m.terr[a]].mv);
-        const rv = m.riv[a * 6 + d]; if (rv) k += rv === 2 ? (link ? 1 : 2.5) : (link ? 0 : 0.7);
-        if (E.enemyAt(S, a, side)) k += 0.8;
-        if (c + k < dd[j]) { dd[j] = c + k; h.push(c + k, j); }
+      const a = h.pop(), c = h.k; if (c > dd[a]) continue;
+      const x = v.occ[a] === them ? 0.8 : 0;
+      for (let d = 0, e = a * 6; d < 6; d++, e++) {
+        if (!t[e]) continue; const j = nb(a, d), n = c + (t[e] + x);
+        if (n < dd[j]) { dd[j] = n; h.push(n, j); }
       }
     }
-    return v.fld[key] = dd;
+    q.f.set(goal, dd); return dd;
   }
   /* 当前战线目标：计划表中第一个未占领且已到期的 */
   function objective(S, front) {
-    const list = E.scen(S).fronts[front] || [];
+    const op = S.ops?.find(o => o.f === front && o.goal), list = op ? [[op.goal, 1]] : E.scen(S).fronts[front] || [];
     for (const [n, t, pass] of list) {
       if (t > S.turn) continue;
       const h = G.loc(n);
@@ -136,14 +146,16 @@
 
     // 行军与休整
     const rest = S.units.filter(u => u.side === 'JP' && !u.acted && !u.busy && u.mp > 0).sort((a, b) => b.str - a.str);
-    const need = cities.filter(c => S.own[c.hex] === 1 && c.vp > 0 && !E.at(S, c.hex).length && S.units.some(u => u.side === 'CN' && dist(u.hex, c.hex) <= 3)).sort((a, b) => b.vp - a.vp);
+    const late = sc.war && S.turn >= sc.war.from, open = cities.filter(c => S.own[c.hex] === 1 && c.vp > 0 && !E.at(S, c.hex).length), hot = c => S.units.some(u => u.side === 'CN' && dist(u.hex, c.hex) <= 3);
+    const need = open.filter(hot).sort((a, b) => b.vp - a.vp), span = late ? 12 : 7; // 相持阶段分兵守城：先补受威胁的，再补空城
+    if (late) need.push(...open.filter(c => !need.includes(c)).sort((a, b) => b.vp - a.vp));
     const taken = new Set(); // 本回合已派人回防的城
     for (const u of rest) {
       if (!S.units.includes(u) || u.mp <= 0) continue;
       const R = E.reach(S, u), g = goal[u.front], weak = !(u.org >= 42 && u.str > u.max * 0.42), cut = sup()[u.hex] > 1e8;
       let dest = u.hex;
-      if (u.front === 'gar' || !g) {
-        const c = need.find(c => !taken.has(c.hex) && dist(c.hex, u.hex) <= 7 && !(E.cityOn(S, u.hex) && E.at(S, u.hex).length === 1 && E.cityOn(S, u.hex).vp >= c.vp));
+      if ((u.front === 'gar' || !g) && !(late && (cut || u.sup < 22))) {
+        const c = need.find(c => !taken.has(c.hex) && dist(c.hex, u.hex) <= span && !(E.cityOn(S, u.hex) && E.at(S, u.hex).length === 1 && E.cityOn(S, u.hex).vp >= c.vp));
         if (c) { const F = field(S, 'JP', c.hex); let b = F[u.hex]; for (const [h, e] of R) if (e.end && F[h] < b - 0.01) { b = F[h]; dest = h; } if (dest === c.hex) taken.add(c.hex); }
       } else if (cut || weak || u.sup < 22) { // 退向兵站
         let b = 1e9; for (const [h, e] of R) { if (!e.end && h !== u.hex) continue; const d = sup()[h] + (E.view(S).zoc.CN[h] ? 2 : 0) + (h === u.hex ? 0 : 1); if (d < b) { b = d; dest = h; } }
@@ -166,15 +178,19 @@
   }
 
   /* ================= 中方代管 ================= */
+  const threats = new WeakMap();
   function threatMap(S) {
     const v = E.view(S); if (v.thr) return v.thr;
-    const th = new Float64Array(G.N);
+    const key = S.units.reduce((a, u) => u.side === 'JP' ? a + u.hex + ':' + E.unitAtk(u) + u.front + ';' : a, ''), old = threats.get(S); // 日军未变时沿用
+    if (old?.key === key) return v.thr = old.th;
+    const th = new Float64Array(G.N); threats.set(S, { key, th });
     for (const u of S.units) if (u.side === 'JP') { const p = E.unitAtk(u) * (u.front === 'gar' ? 0.35 : 1); for (let i = 0; i < G.N; i++) { const d = dist(i, u.hex); if (d <= 4) th[i] += p * (d <= 1 ? 1 : d === 2 ? 0.8 : d === 3 ? 0.5 : 0.22); } }
     return v.thr = th;
   }
   function* china(S, o) {
     o = o || {};
-    const m = E.map(S), only = o.only, mineOk = u => u.side === 'CN' && !u.acted && !u.busy && (!only || only.includes(u.id));
+    const m = E.map(S), only = o.only, near = u => S.units.some(x => x.side === 'JP' && dist(x.hex, u.hex) <= 5); // 驻守的军只在敌军逼近时动用
+    const mineOk = u => u.side === 'CN' && !u.acted && !u.busy && (!only || only.includes(u.id)) && (!u.post || (!only && near(u)));
     const keyV = c => (E.scen(S).keys[c.n] || 0) * 0.6 + c.vp * 0.6;
     // 1 反击
     for (let guard = 0; guard < 16; guard++) {
@@ -242,13 +258,19 @@
     if (m.rail[u.hex] && !S.broken[u.hex]) { E.sabotage(S, u); yield { k: 'sab', u, h: u.hex }; }
   }
   function economy(S) {
+    const war = E.scen(S).war, need = war ? E.upkeep(S) : 0;
+    if (war && S.hungry && S.ration < 0.6 && S.turn > war.from) { // 长期缺粮：裁撤后方最残破的军
+      const u = S.units.filter(u => !u.home && u.type !== 'gue' && u.type !== 'elite' && u.type !== 'mech' && u.str < u.max * 0.7 && E.canDisband(S, u)).sort((a, b) => a.str - b.str)[0]; if (u) E.disband(S, u);
+    }
     const list = S.units.filter(u => u.side === 'CN' && E.canAct(u) && !u.moved && u.str < u.max * 0.9).sort((a, b) => a.str / a.max - b.str / b.max);
     for (const u of list) if (S.res.men > 15 && S.res.arms > 10) E.reinforce(S, u);
-    const at = E.recruitAt(S); if (!at.length) return;
+    if (war && S.res.arms > 110) { const u = S.units.filter(u => u.type === 'inf' && u.str > u.max * 0.75 && E.canRefit(S, u)).sort((a, b) => b.exp - a.exp)[0]; if (u) E.refit(S, u); } // 械弹有余则换装
+    const at = S.res.grain >= need * 2 || !war ? E.recruitAt(S) : []; // 长局先看养不养得起
+    S.pol.draft = S.res.men < 40 && S.will > 48 ? 2 : S.res.men > 150 ? 0 : 1; S.pol.tax = S.res.grain < Math.max(80, need * 0.6) && S.will > 40 ? 2 : S.res.grain > Math.max(500, need * 4) ? 0 : 1;
+    if (!at.length) return;
     const hub = at.sort((a, b) => b.size - a.size)[0];
     if (S.dead.some(d => d.side === 'CN') && S.res.men > 60 && S.res.arms > 45) { const d = S.dead.filter(d => d.side === 'CN' && E.REC[d.type])[0]; if (d) E.recruit(S, d.type === 'elite' && S.res.arms < 80 ? 'inf' : d.type, hub.hex, d); }
     else if (S.res.men > 80 && S.res.arms > 50 && S.res.grain > 160) E.recruit(S, 'inf', hub.hex);
-    S.pol.draft = S.res.men < 40 && S.will > 48 ? 2 : S.res.men > 150 ? 0 : 1; S.pol.tax = S.res.grain < 80 && S.will > 40 ? 2 : S.res.grain > 500 ? 0 : 1;
   }
   root.AI = { japan, china, economy, field, threatMap, objective };
   if (typeof module !== 'undefined') module.exports = root.AI;
