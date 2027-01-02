@@ -193,9 +193,9 @@
   }
   const dayOf = h => E.scen(S).war ? h.join('.') : `${h[1]}月${h[2]}日`, when = t => { const d = E.dateStr(S, t); return E.scen(S).war ? d.slice(2) : d.replace(/^\d+年/, ''); }; // 长局跨八年，日期带年份
   function pWar(sc) { // 长局：日本兵源与终局条件
-    const w = sc.war, full = w.res * E.DIFF[S.diff].jp, rate = E.now(S, 'jpRepl') * E.DIFF[S.diff].jp, n = (v, m) => v ? `<b class="lost">已 ${v}/${m} 回合</b>` : `须持续 ${m} 回合`;
+    const w = sc.war, full = w.res * E.level(S).jp, rate = E.now(S, 'jpRepl') * E.level(S).jp, n = (v, m) => v ? `<b class="lost">已 ${v}/${m} 回合</b>` : `须持续 ${m} 回合`;
     return `<h3>持久战：${E.sched(w.era, S.turn)}</h3><div class="bars">${bar('日本兵源', S.jpRes, full, k2(S.jpRes), 'j')}</div>
-    <p class="sub">这是日本还能投入中国的兵员，开战时为 ${k2(full)}。眼下每回合至多运来 ${n1(rate)} 千；被歼师团也从中重组，且素质逐次下降。${S.jpRes < 1 ? '<b>兵源已经枯竭，日军再无补充。</b>' : '用完便不再补充。'}</p>
+    <p class="sub">这是日本还能投入中国的兵员，开战时为 ${k2(full)}。眼下每回合至多运来 ${n1(rate)} 千；被歼师团也从中重组，且素质逐次下降。${S.jpRes < 1 ? '<b>兵源已经枯竭，日军再无补充。</b>' : `用完便不再补充${S.done.includes('guandong') ? '' : '；只有在华日军危急时，会从关东军抽调一次'}。`}</p>
     <ul class="ends"><li><b class="up">日本投降</b>坚持到 1945 年 8 月；或在华日军不足 ${k2(w.jpMin)}人、或失去全部据点，${n(S.spent, w.spent)}。</li>
     <li><b class="lost">抗战失败</b>重庆陷落；民心归零；我军总兵力不足 ${k2(w.cnMin)}人；或弹尽粮绝（口粮不足六成且军械耗尽），${n(S.dry, w.dry)}。</li></ul>`;
   }

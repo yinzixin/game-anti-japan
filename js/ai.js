@@ -107,9 +107,13 @@
     for (const l of Object.values(sc.fronts)) for (const [n, , pass] of l) if (pass && S.own[G.loc(n)] === 1) S.passed[n] = 1;
     // 各战线无目标时，寻找附近可打的城市；未到期则休整
     const goal = {}, act = {};
-    for (const f of Object.keys(sc.fronts)) { goal[f] = objective(S, f); act[f] = !!goal[f]; }
+    for (const f of new Set([...Object.keys(sc.fronts), ...(S.ops || []).map(o => o.f)])) { goal[f] = objective(S, f); act[f] = !!goal[f]; }
     const fit = u => u.org >= 42 && u.sup >= 22 && u.str > u.max * 0.42 && !u.acted && !u.busy;
 
+    const late = sc.war && S.turn >= sc.war.from, lone = u => { const c = E.cityOn(S, u.hex); return c && E.at(S, u.hex).length < 2 ? c.vp : -1; }; // 独守一城者的城值
+    const room = late && cities.filter(c => S.own[c.hex] === 1).length < sc.war.seize[1];
+    const empty = T => room && E.cityOn(S, T) && !E.at(S, T).length && !S.quit?.[E.cityOn(S, T).n]; // 相持阶段，守备部队也会占领无人驻守的城
+    const care = late ? 1.9 + sc.war.thrift * (1 - Math.min(1, S.jpRes / 350)) : 1.9; // 兵源越紧越惜兵
     for (let guard = 0; guard < 40; guard++) {
       const mine = S.units.filter(u => u.side === 'JP' && fit(u));
       const pool = mine.map(u => ({ u, R: E.reach(S, u) }));
@@ -122,6 +126,7 @@
       for (const T of targets.keys()) {
         const near = pool.filter(q => {
           const g = goal[q.u.front];
+          if (!g && empty(T) && dist(q.u.hex, T) <= sc.war.seize[0]) return lone(q.u) < E.cityOn(S, T).vp;
           if (q.u.front === 'gar') return dist(q.u.hex, T) <= 1 || (dist(q.u.hex, T) <= 3 && S.own[T] === 1);
           if (!g) return dist(q.u.hex, T) <= 1;
           const F = field(S, 'JP', g.h); return F[T] <= F[q.u.hex] + 1.5 || dist(q.u.hex, T) <= 1;
@@ -131,10 +136,10 @@
         const c = E.cityOn(S, T), g = goal[a.use[0].u.front], F = g && field(S, 'JP', g.h), p = a.pl;
         const prog = F ? clamp(F[a.use[0].u.hex] - F[T], -2, 4) : 0;
         const pw = E.cityOn(S, T) && p.def[0].virt ? 0.95 : p.pw;
-        let s = pw * (3 + prog * 1.6 + (c ? 2 + c.vp * 0.9 : 0) + (g && T === g.h ? 8 : 0) + (p.esc.length ? 0 : 5) + (S.own[T] === 1 ? 3 : 0)) + (p.ld - p.la * 1.9) * 0.35;
+        let s = pw * (3 + prog * 1.6 + (c ? 2 + c.vp * 0.9 : 0) + (g && T === g.h ? 8 : 0) + (p.esc.length ? 0 : 5) + (S.own[T] === 1 ? 3 : 0)) + (p.ld - p.la * care) * 0.35;
         if (g && T === g.h && p.r > 0.8) s += 2.5; // 对主目标愿意硬啃
         if (p.r < 0.75) s -= 8;
-        if (!act[a.use[0].u.front] && S.own[T] === 0) s -= 4;
+        if (!act[a.use[0].u.front] && S.own[T] === 0 && !empty(T)) s -= 4;
         const far = sup()[T]; if (far > 9 && far < 1e8) s -= (far - 9) * 1.2;
         if (!best || s > best.s) best = { s, a };
       }
@@ -146,18 +151,21 @@
 
     // 行军与休整
     const rest = S.units.filter(u => u.side === 'JP' && !u.acted && !u.busy && u.mp > 0).sort((a, b) => b.str - a.str);
-    const late = sc.war && S.turn >= sc.war.from, open = cities.filter(c => S.own[c.hex] === 1 && c.vp > 0 && !E.at(S, c.hex).length), hot = c => S.units.some(u => u.side === 'CN' && dist(u.hex, c.hex) <= 3);
+    const open = cities.filter(c => S.own[c.hex] === 1 && c.vp > 0 && !S.quit?.[c.n] && !E.at(S, c.hex).length), hot = c => S.units.some(u => u.side === 'CN' && dist(u.hex, c.hex) <= 3);
     const need = open.filter(hot).sort((a, b) => b.vp - a.vp), span = late ? 12 : 7; // 相持阶段分兵守城：先补受威胁的，再补空城
     if (late) need.push(...open.filter(c => !need.includes(c)).sort((a, b) => b.vp - a.vp));
     const taken = new Set(); // 本回合已派人回防的城
     for (const u of rest) {
       if (!S.units.includes(u) || u.mp <= 0) continue;
-      const R = E.reach(S, u), g = goal[u.front], weak = !(u.org >= 42 && u.str > u.max * 0.42), cut = sup()[u.hex] > 1e8;
+      const here = S.quit && S.quit[E.cityOn(S, u.hex)?.n]; // 身在待撤之城：必须离开；原防已失则改投最近的城
+      if (u.pull != null && (S.own[u.pull] !== 1 || (!here && dist(u.hex, u.pull) <= 1))) delete u.pull;
+      if (here && (u.pull == null || u.pull === u.hex)) { const c = cities.filter(c => S.own[c.hex] === 1 && !S.quit[c.n]).sort((a, b) => dist(a.hex, u.hex) - dist(b.hex, u.hex))[0]; if (c) u.pull = c.hex; }
+      const R = E.reach(S, u), g = u.pull != null ? { h: u.pull } : goal[u.front], weak = !(u.org >= 42 && u.str > u.max * 0.42), cut = sup()[u.hex] > 1e8;
       let dest = u.hex;
-      if ((u.front === 'gar' || !g) && !(late && (cut || u.sup < 22))) {
+      if ((u.front === 'gar' || !g) && u.pull == null && !(late && (cut || u.sup < 22))) {
         const c = need.find(c => !taken.has(c.hex) && dist(c.hex, u.hex) <= span && !(E.cityOn(S, u.hex) && E.at(S, u.hex).length === 1 && E.cityOn(S, u.hex).vp >= c.vp));
         if (c) { const F = field(S, 'JP', c.hex); let b = F[u.hex]; for (const [h, e] of R) if (e.end && F[h] < b - 0.01) { b = F[h]; dest = h; } if (dest === c.hex) taken.add(c.hex); }
-      } else if (cut || weak || u.sup < 22) { // 退向兵站
+      } else if (u.pull == null && (cut || weak || u.sup < 22)) { // 退向兵站
         let b = 1e9; for (const [h, e] of R) { if (!e.end && h !== u.hex) continue; const d = sup()[h] + (E.view(S).zoc.CN[h] ? 2 : 0) + (h === u.hex ? 0 : 1); if (d < b) { b = d; dest = h; } }
       } else {
         const F = field(S, 'JP', g.h), Z = E.view(S).zoc.CN;
@@ -174,7 +182,7 @@
       }
       if (dest !== u.hex) { const path = E.move(S, u, dest, R); if (path) yield { k: 'move', u, path }; }
     }
-    // 收复被破坏的后方：守备部队清剿
+    E.vacate(S);
   }
 
   /* ================= 中方代管 ================= */

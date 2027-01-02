@@ -29,6 +29,7 @@
   const REFIT = { arms: 30, t: 2 };
   const DRAFT = [{ n: '缓征', men: 0.6, will: 1 }, { n: '常征', men: 1, will: 0 }, { n: '急征', men: 1.6, will: -2 }];
   const TAX = [{ n: '减赋', g: 0.65, will: 1 }, { n: '常赋', g: 1, will: 0 }, { n: '加征', g: 1.5, will: -2 }];
+  const level = S => { const d = DIFF[S.diff], m = scen(S).war?.mild ?? 1; return m === 1 ? d : { n: d.n, jp: 1 + (d.jp - 1) * m, inc: 1 + (d.inc - 1) * m }; }; // 长局回合多，难度差会逐回合累积，故收窄
   const DIFF = { easy: { n: '从容', jp: 0.88, inc: 1.2 }, norm: { n: '艰苦', jp: 1, inc: 1 }, hard: { n: '危局', jp: 1.18, inc: 0.82 } };
   const foe = s => s === 'CN' ? 'JP' : 'CN';
   const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
@@ -350,7 +351,7 @@
     if (!def[0].virt) D *= add('D', '指挥协同', groups(def));
     if (!jpA && naval(S, h)) D *= add('D', '舰炮支援', 1.2);
     if (o.airD) D *= add('D', '空中支援', 1 + 0.18 * airEff(S, h));
-    const dj = DIFF[S.diff].jp * ((!jpA && now(S, 'jpKD')) || now(S, 'jpK') || 1);
+    const dj = level(S).jp * ((!jpA && now(S, 'jpKD')) || now(S, 'jpK') || 1);
     if (jpA) A *= add('A', '日军战备', dj); else D *= add('D', '日军战备', dj);
     qa /= sa; qd /= sd;
     const st = def[0].st || 'std', cover = Math.sqrt(te.df * (1 + 0.12 * dg) * cf * ff);
@@ -520,7 +521,7 @@
 
   /* ---------- 经济 ---------- */
   function income(S) {
-    const inc = { men: 0, grain: 0, arms: 0 }, sup = supplies(S, 'CN'), k = DIFF[S.diff].inc, hv = HARV[date(S).m] || 0.55;
+    const inc = { men: 0, grain: 0, arms: 0 }, sup = supplies(S, 'CN'), k = level(S).inc, hv = HARV[date(S).m] || 0.55;
     for (const c of cities) {
       if (S.own[c.hex] !== 0 || !counts(S, c)) continue;
       const q = sup[c.hex] < 1e8 ? 1 : 0.3; // 与后方断绝的城市难以上缴
@@ -568,7 +569,7 @@
     touch(S);
   }
   function jpRefill(S, sup) {
-    const war = scen(S).war; let add = now(S, 'jpRepl') * DIFF[S.diff].jp;
+    const war = scen(S).war; let add = now(S, 'jpRepl') * level(S).jp;
     if (war) { // 国内兵源有限：其他战场先抽走一部分，余下的才运来中国；在华储备满了就不再运
       S.jpRes = Math.max(0, S.jpRes - sched(war.drain, S.turn));
       add = Math.min(add, S.jpRes, Math.max(0, war.cap - S.jpMen)); S.jpRes -= add;
@@ -593,12 +594,27 @@
     S.dead = S.dead.filter(x => x !== d); S.jpRes -= str;
     S.pend.push(Object.assign(mk(S, [d.n, d.ag, d.cmd, type, str, north ? '天津' : [121.3, 31.6], { t: S.turn + 8, f: 'gar', land: north ? 0 : 1, org: 80 }], 'JP'), { again: 1 }));
   }
-  /* 长局：丢失的要地，日军会就近集结兵力反扑；每次限期，且须隔一段时间 */
-  function counter(S) {
-    const w = scen(S).war; S.intel = ''; if (!w || S.turn < w.from || S.turn >= w.till || S.turn < (S.fpAt || 0)) return;
-    const c = w.core.concat(w.hubs).filter(n => owns(S, n, 'CN') && (S.took.includes(n) || S.back.includes(n) || w.core.includes(n)) && S.units.filter(u => u.side === 'JP' && u.front === 'gar' && dist(u.hex, cityByName[n].hex) <= 9).length >= 3).sort((a, b) => cityByName[b].vp - cityByName[a].vp)[0];
-    if (!c) return; startOp(S, { f: 'fp', from: c, r: 9, k: w.back[0], len: 5, goal: c }); S.fpAt = S.turn + w.back[1];
-    S.intel = `日军正在${c}附近集结，企图反扑。`; log(S, 'bad', `侦报：${S.intel}`, cityByName[c].hex);
+  /* 长局：日军自选的攻势，每次限期。丢了要地就集兵反扑（fp）；日程上没有会战时，挑我军薄弱处机动进攻（jd） */
+  function initiative(S) {
+    const w = scen(S).war; if (!w || S.turn <= w.from) return; // 转入守势的当回合不出击
+    const tight = 1 + w.thrift * (1 - Math.min(1, S.jpRes / 350)); // 兵源越紧，出击越少
+    const near = (n, r, k) => { // 能抽到的兵力与守军之比；抽不出三支部队，或胜算太低，就不打
+      const h = cityByName[n].hex, l = muster(S, h, r, k); if (l.length < 3) return 0;
+      let d = 8; for (const u of S.units) if (u.side === 'CN') { const q = dist(u.hex, h); if (q <= 2) d += unitDef(u) * (q ? 0.4 : 1); }
+      const q = l.reduce((a, u) => a + unitAtk(u), 0) / d; return q < 0.6 ? 0 : Math.min(1.6, q);
+    };
+    const pick = (l, last, r, k) => l.map(n => [n, near(n, r, k) * (cityByName[n].vp + (scen(S).keys[n] || 0) * 0.3 + 1) * (n === last ? 0.6 : 1)]).filter(x => x[1] > 0).sort((a, b) => b[1] - a[1])[0]?.[0];
+    const go = (f, n, r, k, len, x) => { startOp(S, { f, from: n, r, k, len, goal: n }); S.intel += x; log(S, 'bad', `侦报：${x}`, cityByName[n].hex); };
+    if (S.turn < w.till && S.turn >= (S.fpAt || 0)) {
+      const c = pick(w.core.concat(w.hubs).filter(n => owns(S, n, 'CN') && (S.took.includes(n) || S.back.includes(n) || w.core.includes(n))), S.fpGo, 9, w.back[0]);
+      if (c) { go('fp', c, 9, w.back[0], 5, `日军正在${c}附近集结，企图反扑。`); S.fpAt = S.turn + Math.round(w.back[1] * tight); S.fpGo = c; }
+    }
+    const [k, len, gap, till, max] = w.raid, held = cities.filter(c => S.own[c.hex] === 1), wait = Math.min(gap * 1.5, gap * (1 + Math.max(0, held.length - max) * 0.02)); // 占城越多，兵力越摊薄，间隔越长；因打完即撤，不受兵源所限
+    if (S.turn < till && S.turn >= (S.jdAt || w.from) + Math.round(wait)) {
+      const busy = S.ops.map(o => o.goal);
+      const c = pick(cities.filter(c => c.vp > 1 && S.own[c.hex] === 0 && !busy.includes(c.n) && held.some(x => dist(x.hex, c.hex) <= 6)).map(c => c.n), S.jdGo, 8, k);
+      if (c) { go('jd', c, 8, k, len, `日军在${c}当面集结，有进犯之势。`); S.jdGo = c; }
+    }
   }
   function fedBySrc(S) { // 上次补兵按来源归并，多者在前
     const g = new Map(); for (const x of S.fed?.l || []) { if (!g.has(x.src)) g.set(x.src, { src: x.src, q: 0, l: [] }); const e = g.get(x.src); e.q += x.q; e.l.push(x); }
@@ -629,6 +645,7 @@
     if (fx.airJP) S.airMax.JP = Math.max(0, S.airMax.JP + fx.airJP);
     if (fx.org) for (const u of S.units) if (u.side === 'CN') u.org = clamp(u.org + fx.org, 0, 100);
     if (fx.jpMen) { const q = S.jpRes == null ? fx.jpMen : Math.min(fx.jpMen, S.jpRes); S.jpMen += q; if (S.jpRes != null) S.jpRes -= q; }
+    if (fx.jpRes && S.jpRes != null) S.jpRes += fx.jpRes;
     if (fx.flags) { S.flags = Object.assign({}, S.flags, fx.flags); touch(S); }
     if (fx.cut) for (const n of fx.cut) for (let d = -1; d < 6; d++) { const j = d < 0 ? G.loc(n) : nb(G.loc(n), d); if (j >= 0 && map(S).rail[j] && S.own[j] === 1) S.broken[j] = Math.max(S.broken[j] || 0, 5); }
     if (fx.leave) leave(S, fx.leave);
@@ -653,16 +670,32 @@
     S.dead = S.dead.filter(d => d.side !== 'JP' || !names.includes(d.n));
     touch(S);
   }
-  /* 有期限的攻势：抽调某地附近最强的几个师团编入战线 f，到期转入守势。大城的最后一支守军不抽 */
+  /* 可抽调的日军：r 格内优先，不足再向外找五格，强者在前。每座大城留下最弱的一支看守 */
+  function muster(S, h, r, k) {
+    const busy = new Set(S.ops.map(x => x.f)), stay = new Set();
+    for (const c of cities) if (c.vp >= 3) { const l = at(S, c.hex); if (l.length && l[0].side === 'JP') stay.add(l.reduce((a, u) => unitAtk(u) < unitAtk(a) ? u : a)); }
+    const far = u => dist(u.hex, h) > r ? 1 : 0;
+    return S.units.filter(u => u.side === 'JP' && dist(u.hex, h) <= r + 5 && u.str > u.max * 0.45 && !busy.has(u.front) && !stay.has(u)).sort((a, b) => far(a) - far(b) || unitAtk(b) - unitAtk(a)).slice(0, k);
+  }
+  /* 有期限的攻势：把抽调的部队编入战线 f，到期转入守势；retire 所列各线打完即止，弃城撤回原防 */
   function startOp(S, o) {
-    const h = G.loc(o.from), busy = new Set(S.ops.map(x => x.f)), alone = u => { const c = cityOn(S, u.hex); return c && c.vp >= 3 && at(S, u.hex).length < 2; };
-    S.units.filter(u => u.side === 'JP' && dist(u.hex, h) <= o.r && u.str > u.max * 0.45 && !busy.has(u.front) && !alone(u)).sort((a, b) => unitAtk(b) - unitAtk(a)).slice(0, o.k).forEach(u => { u.front = o.f; });
-    S.ops = S.ops.filter(x => x.f !== o.f).concat({ f: o.f, till: S.turn + o.len, goal: o.goal });
+    const back = scen(S).war.retire.includes(o.f);
+    if (o.k) muster(S, G.loc(o.from), o.r, o.k).forEach(u => { u.front = o.f; delete u.pull; if (back) u.base = u.hex; });
+    S.ops = S.ops.filter(x => x.f !== o.f).concat({ f: o.f, t: S.turn, till: S.turn + o.len, goal: o.goal });
+    if (o.k && o.f !== 'fp') S.jdAt = S.turn; // 刚打过一仗，隔一阵才有下一次机动进攻
   }
   function endOps(S) {
     const end = S.ops.filter(o => o.till <= S.turn).map(o => o.f); if (!end.length) return;
-    for (const u of S.units.concat(S.pend)) if (u.side === 'JP' && end.includes(u.front)) u.front = 'gar';
+    const w = scen(S).war, out = []; for (const o of S.ops) if (end.includes(o.f) && w.retire.includes(o.f)) for (const n of new Set([o.goal, ...(scen(S).fronts[o.f] || []).map(x => x[0])])) if (cityByName[n] && owns(S, n, 'JP') && S.fell[n] >= o.t && !w.core.includes(n) && !w.hubs.includes(n)) out.push(n); // 据点夺回后要守住，不撤
+    if (out.length) { S.quit = Object.assign({}, S.quit, Object.fromEntries(out.map(n => [n, S.turn + 6]))); S.intel = `日军攻势已尽，正准备撤出${out.join('、')}。`; log(S, 'good', `侦报：${S.intel}`, cityByName[out[0]].hex); }
+    for (const u of S.units.concat(S.pend)) if (u.side === 'JP' && end.includes(u.front)) { u.front = 'gar'; if (u.base != null) { u.pull = u.base; delete u.base; } }
     S.ops = S.ops.filter(o => !end.includes(o.f));
+  }
+  function vacate(S) { // 待撤的城里日军走空，即归还我方
+    for (const [n, t] of Object.entries(S.quit || {})) {
+      const c = cityByName[n]; if (S.own[c.hex] !== 1 || at(S, c.hex).length) { if (t <= S.turn) delete S.quit[n]; continue; } // 逾期仍走不掉的，就地转为守备
+      S.own[c.hex] = 0; S.gar[c.hex] = 0; S.will = clamp(S.will + c.vp * 0.5 * (scen(S).willK || 1), 0, 100); S.cityEv.push([n, 'CN']); log(S, 'good', `日军撤出${n}，我军收复`, c.hex); touch(S);
+    }
   }
   function mk(S, a, side) { // 数组定义 → 单位
     const [n, ag, cmd, type, str, place, o] = a, t = TYPES[type];
@@ -710,7 +743,7 @@
   function beginTurn(S) { // 新回合开始：返回要展示的事件
     S.wx = weather(S).id;
     S.air = { CN: S.airMax.CN, JP: S.airMax.JP }; S.rail = { CN: S.railMax.CN, JP: S.railMax.JP };
-    S.bat = S.bat.filter(b => b.t >= S.turn - 2); S.gone = []; endOps(S); counter(S); // 战斗记录只留近两回合，免得存档越滚越大
+    S.bat = S.bat.filter(b => b.t >= S.turn - 2); S.gone = []; S.intel = ''; endOps(S); initiative(S); // 战斗记录只留近两回合，免得存档越滚越大
     const got = arrive(S);
     for (const u of S.units) { u.mp = u.busy ? 0 : maxMp(u); u.acted = u.busy ? 1 : 0; u.moved = 0; u.dug = 0; }
     touch(S);
@@ -725,6 +758,7 @@
     if (c.jp && !c.jp.every(n => owns(S, n, 'JP'))) return false;
     if (c.noflag && S.flags[c.noflag]) return false;
     if (c.weak && army(S, 'CN') >= c.weak) return false; // 我军总兵力（千）低于此数才发生
+    if (c.jweak && army(S, 'JP') >= c.jweak) return false; // 在华日军低于此数才发生
     if (c.near) { const h = cityByName[c.near[0]].hex; if (!S.units.some(u => u.side === 'JP' && dist(u.hex, h) <= c.near[1])) return false; }
     return true;
   }
@@ -780,7 +814,7 @@
     const S = { v: 2, scen: id, diff: diff || 'norm', rng: seed ?? 19370707, turn: 0, ver: 0, nid: 1, flags: Object.assign({}, sc.map), own: new Array(N).fill(0), gar: {}, broken: {}, beach: [], units: [], pend: [], train: [], dead: [], used: [],
       res: Object.assign({}, sc.res), will: sc.will, aid: sc.aid || 0, pol: { draft: 1, tax: 1 }, jpMen: sc.jpMen, airMax: Object.assign({}, sc.air), railMax: Object.assign({}, sc.rail), air: { CN: 0, JP: 0 }, rail: { CN: 0, JP: 0 },
       log: [], done: [], fell: {}, took: [], back: [], cityEv: [], stats: { cn: 0, jp: 0, cnKill: 0, jpKill: 0 }, flow: newFlow(), mark: null, rep: null, bat: [], hist: [], wx: 'fair', hungry: false, over: null,
-      ops: [], gone: [], jpRes: sc.war ? sc.war.res * DIFF[diff || 'norm'].jp : null, ration: 1, short: false, dry: 0, spent: 0, intel: '' };
+      ops: [], gone: [], jpRes: sc.war ? sc.war.res * level({ scen: id, diff: diff || 'norm' }).jp : null, ration: 1, short: false, dry: 0, spent: 0, intel: '' };
     const poly = (p, x, y) => { let c = false; for (let i = 0, j = p.length - 1; i < p.length; j = i++) { const [a, b] = p[i], [e, f] = p[j]; if ((b > y) !== (f > y) && x < (e - a) * (y - b) / (f - b) + a) c = !c; } return c; };
     for (let i = 0; i < N; i++) if (sc.jpArea.some(p => poly(p, G.hexLon(i), G.hexLat(i)))) S.own[i] = 1;
     for (const n of sc.jpCity || []) S.own[cityByName[n].hex] = 1;
@@ -813,7 +847,7 @@
     o.gar[cityByName['昆明'].hex] ??= garMax(o, cityByName['昆明'].hex);
     Object.assign(o, { v: 2, ops: [], gone: [], jpRes: null, ration: 1, short: false, dry: 0, spent: 0 });
     const sc = scen(o); if (!sc.war) return;
-    o.jpRes = Math.max(0, (sc.war.res - (o.flow?.JP.fill || 0)) * DIFF[o.diff].jp);
+    o.jpRes = Math.max(0, (sc.war.res - (o.flow?.JP.fill || 0)) * level(o).jp);
     const seen = new Set([...o.units, ...o.pend, ...o.dead, ...o.train].map(u => u.side + u.n).concat(o.train.map(q => 'CN' + q.n), o.used.map(n => 'CN' + n)));
     for (const [side, l] of [['CN', sc.cn], ['JP', sc.jp]]) for (const a of l) if (!seen.has(side + a[0])) { const u = mk(o, a, side); u.t = Math.max(u.t, o.turn + 1); o.pend.push(u); }
   }
@@ -824,7 +858,7 @@
     return o;
   };
 
-  root.ENG = { army, sched, now, counts, wear, atHome, gradeName, STACK, FULL, LIMIT, TERR, TYPES, TRAITS, STANCE, REC, REFIT, DRAFT, TAX, DIFF, GRADES, Heap, rnd, map, scen, date, dateStr, weather, view, touch, at, enemyAt, cityOn, owns, sideNo, foe, unit, T, maxMp, stepCost, blocked, reach, move, gather, railReach, railMove,
-    supplies, supLevel, supplyRoute, srcName, fedBySrc, arrived, unitAtk, unitDef, defenders, plan, battle, artyCost, canAct, canDig, dig, reinfNeed, reinfPlan, reinforce, canRefit, refit, canDisband, disband, eat, sabotage, recruitAt, recruit, income, upkeep, endSide, endTurn, beginTurn, applyFx, vps, score, grade, outcome, loss, totals, newGame, save, load, place, num, log, naval, garMax, clamp, r1 };
+  root.ENG = { army, sched, now, counts, wear, atHome, gradeName, STACK, FULL, LIMIT, TERR, TYPES, TRAITS, STANCE, REC, REFIT, DRAFT, TAX, DIFF, level, GRADES, Heap, rnd, map, scen, date, dateStr, weather, view, touch, at, enemyAt, cityOn, owns, sideNo, foe, unit, T, maxMp, stepCost, blocked, reach, move, gather, railReach, railMove,
+    supplies, supLevel, supplyRoute, srcName, fedBySrc, arrived, unitAtk, unitDef, defenders, plan, battle, artyCost, canAct, canDig, dig, reinfNeed, reinfPlan, reinforce, canRefit, refit, canDisband, disband, eat, sabotage, recruitAt, recruit, income, upkeep, endSide, endTurn, beginTurn, applyFx, vacate, vps, score, grade, outcome, loss, totals, newGame, save, load, place, num, log, naval, garMax, clamp, r1 };
   if (typeof module !== 'undefined') module.exports = root.ENG;
 })(typeof globalThis !== 'undefined' ? globalThis : this);
